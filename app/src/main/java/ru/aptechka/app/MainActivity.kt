@@ -32,6 +32,7 @@ import coil.compose.AsyncImage
 import kotlinx.coroutines.launch
 import ru.aptechka.app.data.AppDatabase
 import ru.aptechka.app.model.*
+import ru.aptechka.app.scanner.BarcodeLookupService
 import ru.aptechka.app.scanner.CameraScannerSection
 import ru.aptechka.app.ui.theme.*
 import java.io.File
@@ -74,7 +75,6 @@ fun AptechkaApp(
     val medicines by medicineDao.getAllMedicines().collectAsState(initial = emptyList())
     val intakeItems by intakeDao.getAllIntake().collectAsState(initial = emptyList())
 
-    // Первичное наполнение примерами при самом первом запуске приложения
     LaunchedEffect(Unit) {
         val prefs = context.getSharedPreferences("aptechka_prefs", Context.MODE_PRIVATE)
         if (!prefs.getBoolean("db_seeded", false)) {
@@ -180,7 +180,6 @@ fun AptechkaApp(
         }
     }
 
-    // Карточка просмотра и редактирования остатков лекарства
     selectedMedicine?.let { current ->
         ModalBottomSheet(
             onDismissRequest = { selectedMedicineId = null },
@@ -221,7 +220,6 @@ fun AptechkaApp(
         }
     }
 
-    // Окно сканирования и добавления нового лекарства
     if (showAddSheet) {
         ModalBottomSheet(
             onDismissRequest = { showAddSheet = false },
@@ -229,6 +227,7 @@ fun AptechkaApp(
             shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
         ) {
             AddMedicineSheet(
+                existingMedicines = medicines,
                 onSave = { newMed ->
                     scope.launch {
                         medicineDao.insert(newMed)
@@ -640,18 +639,48 @@ fun MedicineDetailsSheet(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AddMedicineSheet(
+    existingMedicines: List<Medicine>,
     onSave: (Medicine) -> Unit
 ) {
     var name by remember { mutableStateOf("") }
+    var nameManuallyEdited by remember { mutableStateOf(false) }
+    var nameResolvedFromDb by remember { mutableStateOf(false) }
     var dosageNote by remember { mutableStateOf("") }
     var quantityText by remember { mutableStateOf("10") }
     var expiryDate by remember { mutableStateOf(LocalDate.now().plusMonths(12)) }
+    var expiryDetected by remember { mutableStateOf(false) }
     var photoPath by remember { mutableStateOf<String?>(null) }
     var barcode by remember { mutableStateOf("") }
+    var isLookingUpOnline by remember { mutableStateOf(false) }
     var hasScannedData by remember { mutableStateOf(false) }
 
     val availableTags = listOf("Боль", "Температура", "Простуда", "ЖКТ", "Аллергия")
     var selectedTags by remember { mutableStateOf(setOf<String>()) }
+
+    // Поиск препарата в локальной и интернет-базе сразу после считывания штрихкода / Честного ЗНАКа
+    LaunchedEffect(barcode) {
+        if (barcode.isBlank()) return@LaunchedEffect
+
+        val knownLocal = existingMedicines.firstOrNull { it.barcode == barcode }
+        if (knownLocal != null) {
+            if (!nameManuallyEdited) {
+                name = knownLocal.name
+                nameResolvedFromDb = true
+            }
+            if (dosageNote.isBlank()) dosageNote = knownLocal.dosageNote
+            if (selectedTags.isEmpty()) selectedTags = knownLocal.tags.toSet()
+            return@LaunchedEffect
+        }
+
+        isLookingUpOnline = true
+        val remote = BarcodeLookupService.lookupByBarcode(barcode)
+        isLookingUpOnline = false
+
+        if (remote != null && !nameManuallyEdited) {
+            name = remote.title
+            nameResolvedFromDb = true
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -667,15 +696,21 @@ fun AddMedicineSheet(
             photoSaved = photoPath != null,
             onScanResult = { result ->
                 hasScannedData = true
+
                 if (result.barcode != null && barcode.isBlank()) {
                     barcode = result.barcode
                 }
+
                 if (result.detectedExpiryDate != null) {
                     expiryDate = result.detectedExpiryDate
+                    expiryDetected = true
                 }
-                if (result.detectedTitle != null && name.isBlank()) {
+
+                // Подставляем текст с коробки, только если имя ещё не найдено по штрихкоду и не введено руками
+                if (result.detectedTitle != null && !nameManuallyEdited && !nameResolvedFromDb) {
                     name = result.detectedTitle
                 }
+
                 if (result.detectedDosage != null && dosageNote.isBlank()) {
                     dosageNote = "Дозировка: ${result.detectedDosage}"
                 }
@@ -685,11 +720,67 @@ fun AddMedicineSheet(
             }
         )
 
+        // Статусы сканирования
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            AssistChip(
+                onClick = {},
+                label = {
+                    Text(
+                        when {
+                            isLookingUpOnline -> "Поиск по коду..."
+                            nameResolvedFromDb -> "Найдено в базе ✓"
+                            barcode.isNotBlank() -> "Код считан ✓"
+                            else -> "Наведи на код"
+                        }
+                    )
+                }
+            )
+            AssistChip(
+                onClick = {},
+                label = {
+                    Text(
+                        if (expiryDetected) {
+                            "Срок: ${expiryDate.format(DateTimeFormatter.ofPattern("MM.yyyy"))}"
+                        } else {
+                            "Покажи дату"
+                        }
+                    )
+                }
+            )
+            if (name.isNotBlank()) {
+                AssistChip(
+                    onClick = {
+                        name = ""
+                        nameManuallyEdited = false
+                        nameResolvedFromDb = false
+                    },
+                    label = { Text("Сброс") }
+                )
+            }
+        }
+
         OutlinedTextField(
             value = name,
-            onValueChange = { name = it },
+            onValueChange = {
+                name = it
+                nameManuallyEdited = it.isNotBlank()
+            },
             modifier = Modifier.fillMaxWidth(),
             label = { Text("Название лекарства") },
+            trailingIcon = {
+                if (name.isNotBlank()) {
+                    IconButton(onClick = {
+                        name = ""
+                        nameManuallyEdited = false
+                        nameResolvedFromDb = false
+                    }) {
+                        Icon(Icons.Rounded.Refresh, contentDescription = "Очистить название")
+                    }
+                }
+            },
             singleLine = true,
             shape = RoundedCornerShape(16.dp)
         )
