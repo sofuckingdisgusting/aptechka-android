@@ -1,5 +1,6 @@
 package ru.aptechka.app
 
+import android.content.Context
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -11,8 +12,10 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
@@ -20,13 +23,20 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import coil.compose.AsyncImage
+import kotlinx.coroutines.launch
+import ru.aptechka.app.data.AppDatabase
 import ru.aptechka.app.model.*
+import ru.aptechka.app.scanner.CameraScannerSection
 import ru.aptechka.app.ui.theme.*
+import java.io.File
 import java.time.LocalDate
+import java.time.format.DateTimeFormatter
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -55,12 +65,32 @@ fun AptechkaApp(
     themeOverride: Boolean?,
     onThemeChange: (Boolean?) -> Unit
 ) {
-    var selectedTab by remember { mutableIntStateOf(0) }
-    var medicines by remember { mutableStateOf(sampleMedicines()) }
-    var intakeItems by remember { mutableStateOf(sampleIntakeItems()) }
+    val context = LocalContext.current
+    val db = remember { AppDatabase.getInstance(context) }
+    val medicineDao = remember { db.medicineDao() }
+    val intakeDao = remember { db.intakeDao() }
+    val scope = rememberCoroutineScope()
 
+    val medicines by medicineDao.getAllMedicines().collectAsState(initial = emptyList())
+    val intakeItems by intakeDao.getAllIntake().collectAsState(initial = emptyList())
+
+    // Первичное наполнение примерами при самом первом запуске приложения
+    LaunchedEffect(Unit) {
+        val prefs = context.getSharedPreferences("aptechka_prefs", Context.MODE_PRIVATE)
+        if (!prefs.getBoolean("db_seeded", false)) {
+            medicineDao.insertAll(sampleMedicines())
+            intakeDao.insertAll(sampleIntakeItems())
+            prefs.edit().putBoolean("db_seeded", true).apply()
+        }
+    }
+
+    var selectedTab by remember { mutableIntStateOf(0) }
     var showAddSheet by remember { mutableStateOf(false) }
-    var selectedMedicine by remember { mutableStateOf<Medicine?>(null) }
+    var selectedMedicineId by remember { mutableStateOf<Long?>(null) }
+
+    val selectedMedicine = remember(medicines, selectedMedicineId) {
+        medicines.find { it.id == selectedMedicineId }
+    }
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -123,27 +153,23 @@ fun AptechkaApp(
                     medicines = medicines,
                     isDarkTheme = isDarkTheme,
                     onDecrement = { id ->
-                        medicines = medicines.map {
-                            if (it.id == id && it.quantity > 0) it.copy(quantity = it.quantity - 1) else it
-                        }
+                        scope.launch { medicineDao.changeQuantity(id, -1) }
                     },
-                    onOpenDetails = { selectedMedicine = it }
+                    onOpenDetails = { selectedMedicineId = it.id }
                 )
                 1 -> IntakeScreen(
                     items = intakeItems,
-                    onToggleTaken = { intakeId ->
-                        val target = intakeItems.find { it.id == intakeId }
-                        val becomingTaken = target != null && !target.taken
-                        intakeItems = intakeItems.map {
-                            if (it.id == intakeId) it.copy(taken = !it.taken) else it
-                        }
-                        if (becomingTaken && target?.medicineId != null) {
-                            medicines = medicines.map { med ->
-                                if (med.id == target.medicineId && med.quantity > 0) {
-                                    med.copy(quantity = med.quantity - 1)
-                                } else med
+                    onToggleTaken = { item ->
+                        val becomingTaken = !item.taken
+                        scope.launch {
+                            intakeDao.update(item.copy(taken = becomingTaken))
+                            if (becomingTaken && item.medicineId != null) {
+                                medicineDao.changeQuantity(item.medicineId, -1)
                             }
                         }
+                    },
+                    onDeleteIntake = { item ->
+                        scope.launch { intakeDao.delete(item) }
                     }
                 )
                 2 -> ProAndSettingsScreen(
@@ -156,39 +182,40 @@ fun AptechkaApp(
 
     // Карточка просмотра и редактирования остатков лекарства
     selectedMedicine?.let { current ->
-        val freshMed = medicines.find { it.id == current.id } ?: current
         ModalBottomSheet(
-            onDismissRequest = { selectedMedicine = null },
+            onDismissRequest = { selectedMedicineId = null },
             containerColor = MaterialTheme.colorScheme.surface,
             shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
         ) {
             MedicineDetailsSheet(
-                medicine = freshMed,
-                isDarkTheme = isDarkTheme,
+                medicine = current,
                 onChangeQty = { delta ->
-                    medicines = medicines.map {
-                        if (it.id == freshMed.id) {
-                            it.copy(quantity = (it.quantity + delta).coerceAtLeast(0))
-                        } else it
-                    }
+                    scope.launch { medicineDao.changeQuantity(current.id, delta) }
                 },
                 onAddToSchedule = {
-                    val newIntake = IntakeItem(
-                        id = System.currentTimeMillis(),
-                        medicineId = freshMed.id,
-                        medicineName = freshMed.name,
-                        dosageNote = freshMed.dosageNote.ifBlank { "По инструкции" },
-                        period = "День",
-                        timeText = "13:00",
-                        taken = false
-                    )
-                    intakeItems = intakeItems + newIntake
-                    selectedMedicine = null
-                    selectedTab = 1
+                    scope.launch {
+                        intakeDao.insert(
+                            IntakeItem(
+                                medicineId = current.id,
+                                medicineName = current.name,
+                                dosageNote = current.dosageNote.ifBlank { "По инструкции" },
+                                period = "День",
+                                timeText = "13:00",
+                                taken = false
+                            )
+                        )
+                        selectedMedicineId = null
+                        selectedTab = 1
+                    }
                 },
                 onDelete = {
-                    medicines = medicines.filterNot { it.id == freshMed.id }
-                    selectedMedicine = null
+                    scope.launch {
+                        current.photoPath?.let { path ->
+                            runCatching { File(path).delete() }
+                        }
+                        medicineDao.delete(current)
+                        selectedMedicineId = null
+                    }
                 }
             )
         }
@@ -203,8 +230,10 @@ fun AptechkaApp(
         ) {
             AddMedicineSheet(
                 onSave = { newMed ->
-                    medicines = listOf(newMed) + medicines
-                    showAddSheet = false
+                    scope.launch {
+                        medicineDao.insert(newMed)
+                        showAddSheet = false
+                    }
                 }
             )
         }
@@ -220,7 +249,7 @@ fun KitScreen(
 ) {
     var searchQuery by remember { mutableStateOf("") }
     var selectedFilter by remember { mutableStateOf("Все") }
-    val filters = listOf("Все", "Скоро истекает", "Просрочено", "Боль", "Простуда", "ЖКТ")
+    val filters = listOf("Все", "Скоро истекает", "Просрочено", "Боль", "Температура", "Простуда", "ЖКТ")
 
     val filteredMedicines = remember(medicines, searchQuery, selectedFilter) {
         medicines.filter { med ->
@@ -386,20 +415,28 @@ fun MedicineCard(
                 .padding(14.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            // Миниатюра фото упаковки / иконка
             Box(
                 modifier = Modifier
-                    .size(54.dp)
+                    .size(56.dp)
                     .clip(RoundedCornerShape(16.dp))
                     .background(MaterialTheme.colorScheme.surfaceVariant),
                 contentAlignment = Alignment.Center
             ) {
-                Icon(
-                    imageVector = if (medicine.hasPhoto) Icons.Rounded.CameraAlt else Icons.Rounded.Medication,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(26.dp)
-                )
+                if (medicine.hasPhoto) {
+                    AsyncImage(
+                        model = File(medicine.photoPath!!),
+                        contentDescription = medicine.name,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Rounded.Medication,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(26.dp)
+                    )
+                }
             }
 
             Spacer(modifier = Modifier.width(12.dp))
@@ -467,7 +504,6 @@ fun MedicineCard(
 @Composable
 fun MedicineDetailsSheet(
     medicine: Medicine,
-    isDarkTheme: Boolean,
     onChangeQty: (Int) -> Unit,
     onAddToSchedule: () -> Unit,
     onDelete: () -> Unit
@@ -475,34 +511,43 @@ fun MedicineDetailsSheet(
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
             .padding(horizontal = 20.dp, vertical = 8.dp)
             .padding(bottom = 28.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // Превью фото упаковки
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(130.dp),
+                .height(170.dp),
             shape = RoundedCornerShape(20.dp),
             color = MaterialTheme.colorScheme.surfaceVariant
         ) {
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center
-            ) {
-                Icon(
-                    Icons.Rounded.CameraAlt,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(32.dp)
+            if (medicine.hasPhoto) {
+                AsyncImage(
+                    model = File(medicine.photoPath!!),
+                    contentDescription = medicine.name,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
                 )
-                Spacer(modifier = Modifier.height(6.dp))
-                Text(
-                    text = if (medicine.hasPhoto) "Фото упаковки сохранено" else "Сделать фото упаковки",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+            } else {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    Icon(
+                        Icons.Rounded.Medication,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(36.dp)
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = "Фото упаковки не добавлено",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
         }
 
@@ -510,6 +555,13 @@ fun MedicineDetailsSheet(
             text = medicine.name,
             style = MaterialTheme.typography.headlineSmall,
             fontWeight = FontWeight.Bold
+        )
+
+        val exactDateText = medicine.expiryDate.format(DateTimeFormatter.ofPattern("dd.MM.yyyy"))
+        Text(
+            text = "Годен до: $exactDateText (${medicine.formattedExpiry})",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
         )
 
         if (medicine.activeSubstance.isNotBlank()) {
@@ -520,7 +572,6 @@ fun MedicineDetailsSheet(
             )
         }
 
-        // Выделенный блок с заметкой по дозировке
         Surface(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(16.dp),
@@ -541,7 +592,6 @@ fun MedicineDetailsSheet(
             }
         }
 
-        // Управление остатком
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -595,8 +645,10 @@ fun AddMedicineSheet(
     var name by remember { mutableStateOf("") }
     var dosageNote by remember { mutableStateOf("") }
     var quantityText by remember { mutableStateOf("10") }
-    var monthsAhead by remember { mutableIntStateOf(12) }
-    var hasPhoto by remember { mutableStateOf(false) }
+    var expiryDate by remember { mutableStateOf(LocalDate.now().plusMonths(12)) }
+    var photoPath by remember { mutableStateOf<String?>(null) }
+    var barcode by remember { mutableStateOf("") }
+    var hasScannedData by remember { mutableStateOf(false) }
 
     val availableTags = listOf("Боль", "Температура", "Простуда", "ЖКТ", "Аллергия")
     var selectedTags by remember { mutableStateOf(setOf<String>()) }
@@ -604,46 +656,34 @@ fun AddMedicineSheet(
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .imePadding()
             .padding(horizontal = 20.dp, vertical = 8.dp)
             .padding(bottom = 28.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // Зона камеры / сканера (подключим живой CameraX + ML Kit на следующем этапе)
-        Surface(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(110.dp)
-                .clip(RoundedCornerShape(20.dp))
-                .clickable {
-                    hasPhoto = true
-                    if (name.isBlank()) {
-                        name = "Парацетамол 500 мг"
-                        dosageNote = "По 1 таблетке при температуре выше 38,5"
-                    }
-                },
-            shape = RoundedCornerShape(20.dp),
-            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
-        ) {
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center,
-                modifier = Modifier.padding(12.dp)
-            ) {
-                Icon(
-                    Icons.Rounded.QrCodeScanner,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(32.dp)
-                )
-                Spacer(modifier = Modifier.height(6.dp))
-                Text(
-                    text = if (hasPhoto) "Упаковка отсканирована (демо)" else "Нажми для теста сканера и фото пачки",
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onPrimaryContainer
-                )
+        CameraScannerSection(
+            hasScannedData = hasScannedData,
+            photoSaved = photoPath != null,
+            onScanResult = { result ->
+                hasScannedData = true
+                if (result.barcode != null && barcode.isBlank()) {
+                    barcode = result.barcode
+                }
+                if (result.detectedExpiryDate != null) {
+                    expiryDate = result.detectedExpiryDate
+                }
+                if (result.detectedTitle != null && name.isBlank()) {
+                    name = result.detectedTitle
+                }
+                if (result.detectedDosage != null && dosageNote.isBlank()) {
+                    dosageNote = "Дозировка: ${result.detectedDosage}"
+                }
+            },
+            onPhotoCaptured = { savedPath ->
+                photoPath = savedPath
             }
-        }
+        )
 
         OutlinedTextField(
             value = name,
@@ -665,27 +705,31 @@ fun AddMedicineSheet(
 
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
             OutlinedTextField(
                 value = quantityText,
                 onValueChange = { quantityText = it.filter { ch -> ch.isDigit() } },
-                modifier = Modifier.weight(1f),
-                label = { Text("Остаток (шт.)") },
+                modifier = Modifier.weight(0.9f),
+                label = { Text("Остаток") },
                 singleLine = true,
                 shape = RoundedCornerShape(16.dp)
             )
             OutlinedTextField(
-                value = "$monthsAhead мес.",
+                value = expiryDate.format(DateTimeFormatter.ofPattern("MM.yyyy")),
                 onValueChange = {},
                 readOnly = true,
-                modifier = Modifier
-                    .weight(1f)
-                    .clickable { monthsAhead = if (monthsAhead >= 24) 6 else monthsAhead + 6 },
+                modifier = Modifier.weight(1.1f),
                 label = { Text("Срок годности") },
+                leadingIcon = {
+                    IconButton(onClick = { expiryDate = expiryDate.minusMonths(1) }) {
+                        Icon(Icons.Rounded.Remove, contentDescription = "Минус месяц")
+                    }
+                },
                 trailingIcon = {
-                    IconButton(onClick = { monthsAhead = if (monthsAhead >= 24) 6 else monthsAhead + 6 }) {
-                        Icon(Icons.Rounded.Add, contentDescription = null)
+                    IconButton(onClick = { expiryDate = expiryDate.plusMonths(3) }) {
+                        Icon(Icons.Rounded.Add, contentDescription = "Плюс 3 месяца")
                     }
                 },
                 shape = RoundedCornerShape(16.dp)
@@ -714,14 +758,13 @@ fun AddMedicineSheet(
                 if (name.isNotBlank()) {
                     onSave(
                         Medicine(
-                            id = System.currentTimeMillis(),
                             name = name.trim(),
-                            activeSubstance = "",
                             dosageNote = dosageNote.trim(),
                             quantity = quantityText.toIntOrNull() ?: 1,
-                            expiryDate = LocalDate.now().plusMonths(monthsAhead.toLong()),
-                            tags = selectedTags.toList(),
-                            hasPhoto = hasPhoto
+                            expiryEpochDay = expiryDate.toEpochDay(),
+                            tagsCsv = selectedTags.joinToString(", "),
+                            photoPath = photoPath,
+                            barcode = barcode
                         )
                     )
                 }
@@ -740,7 +783,8 @@ fun AddMedicineSheet(
 @Composable
 fun IntakeScreen(
     items: List<IntakeItem>,
-    onToggleTaken: (Long) -> Unit
+    onToggleTaken: (IntakeItem) -> Unit,
+    onDeleteIntake: (IntakeItem) -> Unit
 ) {
     var selectedDay by remember { mutableStateOf("Сегодня") }
     val days = listOf("Вчера", "Сегодня", "Завтра")
@@ -771,65 +815,96 @@ fun IntakeScreen(
             }
         }
 
-        items(items, key = { it.id }) { item ->
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(22.dp),
-                color = if (item.taken) {
-                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
-                } else {
-                    MaterialTheme.colorScheme.surface
-                }
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(16.dp),
-                    verticalAlignment = Alignment.CenterVertically
+        if (items.isEmpty()) {
+            item {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(22.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "${item.period} • ${item.timeText}",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.primary,
-                            fontWeight = FontWeight.Bold
-                        )
+                    Column(
+                        modifier = Modifier.padding(24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text("Курсов приёма пока нет", fontWeight = FontWeight.SemiBold)
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
-                            text = item.medicineName,
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Text(
-                            text = item.dosageNote,
+                            text = "Открой любое лекарство в аптечке и нажми «Назначить курс приёма»",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-
-                    FilledTonalButton(
-                        onClick = { onToggleTaken(item.id) },
-                        shape = RoundedCornerShape(14.dp),
-                        colors = ButtonDefaults.filledTonalButtonColors(
-                            containerColor = if (item.taken) {
-                                MaterialTheme.colorScheme.primary
-                            } else {
-                                MaterialTheme.colorScheme.surfaceVariant
-                            },
-                            contentColor = if (item.taken) {
-                                MaterialTheme.colorScheme.onPrimary
-                            } else {
-                                MaterialTheme.colorScheme.onSurface
-                            }
-                        )
+                }
+            }
+        } else {
+            items(items, key = { it.id }) { item ->
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(22.dp),
+                    color = if (item.taken) {
+                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                    } else {
+                        MaterialTheme.colorScheme.surface
+                    }
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(
-                            imageVector = if (item.taken) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(if (item.taken) "Принято" else "Выпить")
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "${item.period} • ${item.timeText}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = item.medicineName,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = item.dosageNote,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+
+                        FilledTonalButton(
+                            onClick = { onToggleTaken(item) },
+                            shape = RoundedCornerShape(14.dp),
+                            colors = ButtonDefaults.filledTonalButtonColors(
+                                containerColor = if (item.taken) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceVariant
+                                },
+                                contentColor = if (item.taken) {
+                                    MaterialTheme.colorScheme.onPrimary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurface
+                                }
+                            )
+                        ) {
+                            Icon(
+                                imageVector = if (item.taken) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(if (item.taken) "Принято" else "Выпить")
+                        }
+
+                        IconButton(onClick = { onDeleteIntake(item) }) {
+                            Icon(
+                                Icons.Rounded.Close,
+                                contentDescription = "Убрать",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
                 }
             }
@@ -855,7 +930,6 @@ fun ProAndSettingsScreen(
             )
         }
 
-        // Карточка PRO
         item {
             Surface(
                 modifier = Modifier.fillMaxWidth(),
@@ -892,7 +966,6 @@ fun ProAndSettingsScreen(
             }
         }
 
-        // Семейная аптечка
         item {
             Surface(
                 modifier = Modifier.fillMaxWidth(),
@@ -925,7 +998,6 @@ fun ProAndSettingsScreen(
             }
         }
 
-        // Переключатель темы
         item {
             Surface(
                 modifier = Modifier.fillMaxWidth(),
@@ -960,7 +1032,6 @@ fun ProAndSettingsScreen(
             }
         }
 
-        // Поддержка автора
         item {
             Surface(
                 modifier = Modifier.fillMaxWidth(),
