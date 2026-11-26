@@ -12,7 +12,7 @@ import com.google.mlkit.vision.barcode.BarcodeScanning
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.Text
 import com.google.mlkit.vision.text.TextRecognition
-import com.google.mlkit.vision.text.cyrillic.CyrillicTextRecognizerOptions
+import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import java.io.File
 import java.time.LocalDate
 import java.time.YearMonth
@@ -29,9 +29,7 @@ class MedicineFrameAnalyzer(
 ) : ImageAnalysis.Analyzer {
 
     private val barcodeScanner = BarcodeScanning.getClient()
-    private val textRecognizer = TextRecognition.getClient(
-        CyrillicTextRecognizerOptions.Builder().build()
-    )
+    private val textRecognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
     private var lastAnalyzedTimestamp = 0L
 
     @OptIn(ExperimentalGetImage::class)
@@ -130,13 +128,11 @@ class MedicineFrameAnalyzer(
     }
 
     private fun extractExpiryDateFromLines(lines: List<String>): LocalDate? {
-        // Исправляем частую ошибку OCR, когда ноль рядом с цифрами читается как буква О
         val normalized = lines.joinToString(" ")
-            .replace(Regex("""(?<=\d)[Оо]|[Оо](?=\d)"""), "0")
+            .replace(Regex("""(?<=\d)[OoОо]|[OoОо](?=\d)"""), "0")
 
         val foundDates = mutableListOf<LocalDate>()
 
-        // Формат ДД.ММ.ГГГГ или ДД.ММ.ГГ (включая слитное "до15.08.2028")
         val fullDateRegex = Regex("""(?:^|[^\d])([0-2]\d|3[01])\s*[./-]\s*(0[1-9]|1[0-2])\s*[./-]\s*((?:20)?2[4-9]|(?:20)?3[0-9])(?:[^\d]|$)""")
         for (match in fullDateRegex.findAll(normalized)) {
             val day = match.groupValues[1].toIntOrNull() ?: continue
@@ -148,7 +144,6 @@ class MedicineFrameAnalyzer(
             }.getOrNull()?.let { foundDates.add(it) }
         }
 
-        // Формат ММ.ГГГГ, ММ/ГГ, ММ-ГГГГ
         val monthYearRegex = Regex("""(?:^|[^\d])(0[1-9]|1[0-2])\s*[./-]\s*((?:20)?2[4-9]|(?:20)?3[0-9])(?:[^\d]|$)""")
         for (match in monthYearRegex.findAll(normalized)) {
             val month = match.groupValues[1].toIntOrNull() ?: continue
@@ -170,10 +165,7 @@ class MedicineFrameAnalyzer(
 
     private fun extractBrandTitle(lines: List<Text.Line>): String? {
         val stopWords = listOf(
-            "годен", "серия", "дата", "произв", "хранить", "отпуск", "рецепт",
-            "инструкц", "состав", "таблет", "капсул", "раствор", "суспенз",
-            "мазь", "гель", "спрей", "капли", "россия", "ооо", "ао", "пао", "зао",
-            "gtin", "exp", "mfg", "lot", "batch", "внутрь", "наружно", "покрытые"
+            "gtin", "exp", "mfg", "lot", "batch", "sn", "serial", "www", "http"
         )
 
         return lines
