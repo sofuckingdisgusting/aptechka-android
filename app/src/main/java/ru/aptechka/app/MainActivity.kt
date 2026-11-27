@@ -3,10 +3,12 @@ package ru.aptechka.app
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
+import android.graphics.Color as AndroidColor
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -16,10 +18,19 @@ import androidx.camera.core.ImageCapture
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -27,6 +38,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -39,7 +52,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -76,7 +89,7 @@ private const val FREE_AI_SCANS_LIMIT = 5
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        actionBar?.hide()
         setContent {
             val prefs = remember { getSharedPreferences("aptechka_prefs", Context.MODE_PRIVATE) }
             var themeMode by remember {
@@ -87,6 +100,22 @@ class MainActivity : ComponentActivity() {
                 "light" -> false
                 "dark" -> true
                 else -> systemDark
+            }
+
+            // Синхронизируем цвет системного статус-бара и кнопок навигации с темой
+            LaunchedEffect(isDark) {
+                enableEdgeToEdge(
+                    statusBarStyle = if (isDark) {
+                        SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+                    } else {
+                        SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
+                    },
+                    navigationBarStyle = if (isDark) {
+                        SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+                    } else {
+                        SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
+                    }
+                )
             }
 
             AptechkaTheme(darkTheme = isDark) {
@@ -103,7 +132,18 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+private fun pluralizeRu(count: Int, one: String, few: String, many: String): String {
+    val mod100 = count % 100
+    val mod10 = count % 10
+    return when {
+        mod100 in 11..14 -> many
+        mod10 == 1 -> one
+        mod10 in 2..4 -> few
+        else -> many
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun AptechkaApp(
     isDarkTheme: Boolean,
@@ -132,6 +172,27 @@ fun AptechkaApp(
         mutableStateOf(prefs.getBoolean("expiry_notifications_enabled", true))
     }
 
+    // Список аптечек пользователя и активная аптечка
+    var kits by remember {
+        val saved = prefs.getString("user_kits_csv", "Дом") ?: "Дом"
+        val parsed = saved.split("|").map { it.trim() }.filter { it.isNotEmpty() }.ifEmpty { listOf("Дом") }
+        mutableStateOf(parsed)
+    }
+    var activeKit by remember {
+        val savedActive = prefs.getString("active_kit_name", "Дом") ?: "Дом"
+        mutableStateOf(if (savedActive in kits) savedActive else kits.first())
+    }
+    var showCreateKitDialog by remember { mutableStateOf(false) }
+
+    fun saveKitsState(updatedKits: List<String>, newActive: String) {
+        kits = updatedKits
+        activeKit = newActive
+        prefs.edit()
+            .putString("user_kits_csv", updatedKits.joinToString("|"))
+            .putString("active_kit_name", newActive)
+            .apply()
+    }
+
     val notifPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
@@ -141,14 +202,14 @@ fun AptechkaApp(
     }
 
     LaunchedEffect(Unit) {
-        if (!prefs.getBoolean("db_seeded_v3", false)) {
+        if (!prefs.getBoolean("db_seeded_v4", false)) {
             if (medicines.isEmpty()) {
                 medicineDao.insertAll(sampleMedicines())
             }
             if (intakeItems.isEmpty()) {
                 intakeDao.insertAll(sampleIntakeItems())
             }
-            prefs.edit().putBoolean("db_seeded_v3", true).apply()
+            prefs.edit().putBoolean("db_seeded_v4", true).apply()
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
@@ -161,7 +222,9 @@ fun AptechkaApp(
         }
     }
 
-    var selectedTab by remember { mutableIntStateOf(0) }
+    // Свайп-навигация между 3 основными разделами
+    val pagerState = rememberPagerState(initialPage = 0, pageCount = { 3 })
+
     var showAddSheet by remember { mutableStateOf(false) }
     var selectedMedicineId by remember { mutableStateOf<Long?>(null) }
     var courseTargetMedicine by remember { mutableStateOf<Medicine?>(null) }
@@ -170,19 +233,63 @@ fun AptechkaApp(
         medicines.find { it.id == selectedMedicineId }
     }
 
+    val activeKitMedicines = remember(medicines, activeKit) {
+        medicines.filter { it.kitName.equals(activeKit, ignoreCase = true) }
+    }
+
+    if (showCreateKitDialog) {
+        CreateKitDialog(
+            isPro = isPro,
+            existingKits = kits,
+            onDismiss = { showCreateKitDialog = false },
+            onOpenPro = {
+                showCreateKitDialog = false
+                scope.launch { pagerState.animateScrollToPage(2) }
+            },
+            onCreateKit = { newKitName ->
+                val clean = newKitName.trim()
+                if (clean.isNotEmpty() && kits.none { it.equals(clean, ignoreCase = true) }) {
+                    saveKitsState(kits + clean, clean)
+                }
+                showCreateKitDialog = false
+            }
+        )
+    }
+
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         bottomBar = {
-            AirbasketBottomBar(
-                selectedTab = selectedTab,
-                onSelectTab = { selectedTab = it }
+            SmoothFixedBottomBar(
+                selectedTab = pagerState.currentPage,
+                isDarkTheme = isDarkTheme,
+                onSelectTab = { index ->
+                    scope.launch {
+                        pagerState.animateScrollToPage(
+                            page = index,
+                            animationSpec = spring(
+                                dampingRatio = Spring.DampingRatioNoBouncy,
+                                stiffness = Spring.StiffnessMediumLow
+                            )
+                        )
+                    }
+                }
             )
         }
     ) { innerPadding ->
-        Box(modifier = Modifier.padding(innerPadding)) {
-            when (selectedTab) {
+        HorizontalPager(
+            state = pagerState,
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding),
+            beyondViewportPageCount = 1
+        ) { page ->
+            when (page) {
                 0 -> KitScreen(
-                    medicines = medicines,
+                    kits = kits,
+                    activeKit = activeKit,
+                    onSelectKit = { kit -> saveKitsState(kits, kit) },
+                    onAddKitClick = { showCreateKitDialog = true },
+                    medicines = activeKitMedicines,
                     isDarkTheme = isDarkTheme,
                     onOpenScanner = { showAddSheet = true },
                     onDecrement = { id ->
@@ -192,6 +299,7 @@ fun AptechkaApp(
                 )
                 1 -> IntakeScreen(
                     items = intakeItems,
+                    isDarkTheme = isDarkTheme,
                     onToggleTaken = { item ->
                         val todayEpoch = LocalDate.now().toEpochDay()
                         val currentlyTaken = item.isTakenOn(todayEpoch)
@@ -219,6 +327,26 @@ fun AptechkaApp(
                 )
                 2 -> ProAndSettingsScreen(
                     isPro = isPro,
+                    isDarkTheme = isDarkTheme,
+                    kits = kits,
+                    activeKit = activeKit,
+                    onSelectKitAndOpen = { kit ->
+                        saveKitsState(kits, kit)
+                        scope.launch { pagerState.animateScrollToPage(0) }
+                    },
+                    onAddKitClick = { showCreateKitDialog = true },
+                    onDeleteKit = { kitToDelete ->
+                        if (kitToDelete != "Дом" && kits.size > 1) {
+                            scope.launch {
+                                medicines.filter { it.kitName == kitToDelete }.forEach { med ->
+                                    medicineDao.update(med.copy(kitName = "Дом"))
+                                }
+                                val remaining = kits.filter { it != kitToDelete }
+                                val nextActive = if (activeKit == kitToDelete) "Дом" else activeKit
+                                saveKitsState(remaining, nextActive)
+                            }
+                        }
+                    },
                     freeScansLeft = (FREE_AI_SCANS_LIMIT - aiScansUsed).coerceAtLeast(0),
                     notificationsEnabled = notificationsEnabled,
                     onToggleNotifications = { enabled ->
@@ -284,12 +412,13 @@ fun AptechkaApp(
         ) {
             CourseSetupSheet(
                 medicine = med,
+                isDarkTheme = isDarkTheme,
                 onDismiss = { courseTargetMedicine = null },
                 onSaveCourse = { generatedItems ->
                     scope.launch {
                         intakeDao.insertAll(generatedItems)
                         courseTargetMedicine = null
-                        selectedTab = 1
+                        pagerState.animateScrollToPage(1)
                     }
                 }
             )
@@ -303,9 +432,11 @@ fun AptechkaApp(
             shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
         ) {
             AddMedicineSheet(
+                targetKitName = activeKit,
                 existingMedicines = medicines,
                 deviceId = deviceId,
                 isPro = isPro,
+                isDarkTheme = isDarkTheme,
                 freeScansLeft = (FREE_AI_SCANS_LIMIT - aiScansUsed).coerceAtLeast(0),
                 onAiScanConsumed = {
                     if (!isPro) {
@@ -315,7 +446,7 @@ fun AptechkaApp(
                 },
                 onOpenProTab = {
                     showAddSheet = false
-                    selectedTab = 2
+                    scope.launch { pagerState.animateScrollToPage(2) }
                 },
                 onSave = { newMed ->
                     scope.launch {
@@ -329,71 +460,85 @@ fun AptechkaApp(
 }
 
 @Composable
-private fun AirbasketBottomBar(
+private fun SmoothFixedBottomBar(
     selectedTab: Int,
+    isDarkTheme: Boolean,
     onSelectTab: (Int) -> Unit
 ) {
     val navItems = listOf(
         Triple(0, "Аптечка", Icons.Rounded.MedicalServices),
         Triple(1, "Приём", Icons.Rounded.Schedule),
-        Triple(2, "PRO", Icons.Rounded.PersonOutline)
+        Triple(2, "Профиль", Icons.Rounded.Person)
     )
 
     Surface(
         color = MaterialTheme.colorScheme.surface,
-        tonalElevation = 4.dp
+        tonalElevation = 3.dp
     ) {
         Column {
-            HorizontalDivider(
-                thickness = 0.5.dp,
-                color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)
+            Divider(
+                thickness = 0.6.dp,
+                color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)
             )
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .navigationBarsPadding()
-                    .padding(horizontal = 20.dp, vertical = 10.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 navItems.forEach { (index, title, icon) ->
                     val isSelected = selectedTab == index
-                    if (isSelected) {
+
+                    val pillColor by animateColorAsState(
+                        targetValue = if (isSelected) AmberPrimary else Color.Transparent,
+                        animationSpec = tween(durationMillis = 240),
+                        label = "tabPillColor"
+                    )
+                    val contentColor by animateColorAsState(
+                        targetValue = if (isSelected) ObsidianInk else MaterialTheme.colorScheme.onSurfaceVariant,
+                        animationSpec = tween(durationMillis = 240),
+                        label = "tabContentColor"
+                    )
+                    val iconScale by animateFloatAsState(
+                        targetValue = if (isSelected) 1.06f else 1.0f,
+                        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                        label = "tabScale"
+                    )
+
+                    // Равная ширина для каждой вкладки и постоянный заголовок — никаких скачков при навигации
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(pillColor)
+                            .clickable { onSelectTab(index) }
+                            .padding(vertical = 10.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
                         Row(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(AmberPrimary)
-                                .clickable { onSelectTab(index) }
-                                .padding(horizontal = 18.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             Icon(
                                 imageVector = icon,
                                 contentDescription = title,
-                                tint = ObsidianInk,
-                                modifier = Modifier.size(19.dp)
+                                tint = contentColor,
+                                modifier = Modifier
+                                    .size(19.dp)
+                                    .graphicsLayer {
+                                        scaleX = iconScale
+                                        scaleY = iconScale
+                                    }
                             )
                             Text(
                                 text = title,
-                                color = ObsidianInk,
-                                fontWeight = FontWeight.Bold,
-                                style = MaterialTheme.typography.labelLarge
-                            )
-                        }
-                    } else {
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(14.dp))
-                                .clickable { onSelectTab(index) }
-                                .padding(horizontal = 18.dp, vertical = 10.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = icon,
-                                contentDescription = title,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(22.dp)
+                                color = contentColor,
+                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                style = MaterialTheme.typography.labelLarge,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
@@ -401,6 +546,95 @@ private fun AirbasketBottomBar(
             }
         }
     }
+}
+
+@Composable
+private fun CreateKitDialog(
+    isPro: Boolean,
+    existingKits: List<String>,
+    onDismiss: () -> Unit,
+    onOpenPro: () -> Unit,
+    onCreateKit: (String) -> Unit
+) {
+    var kitTitle by remember { mutableStateOf("") }
+    val presets = listOf("Дача", "Машина", "Дорожная", "Детская", "Работа")
+        .filter { preset -> existingKits.none { it.equals(preset, ignoreCase = true) } }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                text = if (isPro) "Новая аптечка" else "Несколько аптечек в PRO",
+                fontWeight = FontWeight.Bold
+            )
+        },
+        text = {
+            if (!isPro) {
+                Text(
+                    "В бесплатной версии доступна одна аптечка «Дом». " +
+                        "Активируй PRO, чтобы создавать отдельные аптечки для дачи, машины и путешествий."
+                )
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(
+                        text = "Выбери готовый вариант или введи своё название:",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    if (presets.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            presets.take(3).forEach { preset ->
+                                Surface(
+                                    onClick = { kitTitle = preset },
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = if (kitTitle == preset) AmberPrimary else MaterialTheme.colorScheme.surfaceVariant
+                                ) {
+                                    Text(
+                                        text = preset,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (kitTitle == preset) ObsidianInk else MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    OutlinedTextField(
+                        value = kitTitle,
+                        onValueChange = { kitTitle = it },
+                        singleLine = true,
+                        label = { Text("Название аптечки") },
+                        placeholder = { Text("Например: Дача") },
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            if (!isPro) {
+                TextButton(onClick = onOpenPro) {
+                    Text("Перейти к PRO", fontWeight = FontWeight.Bold)
+                }
+            } else {
+                TextButton(
+                    onClick = { onCreateKit(kitTitle) },
+                    enabled = kitTitle.trim().isNotEmpty()
+                ) {
+                    Text("Создать", fontWeight = FontWeight.Bold)
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Отмена")
+            }
+        }
+    )
 }
 
 @Composable
@@ -412,6 +646,12 @@ private fun AmberHeroProgressCard(
     onClick: (() -> Unit)? = null
 ) {
     val clamped = percent.coerceIn(0, 100)
+    val animatedProgress by animateFloatAsState(
+        targetValue = clamped / 100f,
+        animationSpec = tween(durationMillis = 550, easing = FastOutSlowInEasing),
+        label = "heroRingProgress"
+    )
+
     Surface(
         modifier = Modifier
             .fillMaxWidth()
@@ -428,26 +668,32 @@ private fun AmberHeroProgressCard(
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = eyebrow,
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = ObsidianInk.copy(alpha = 0.72f)
+                    text = eyebrow.uppercase(Locale.getDefault()),
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = ObsidianInk.copy(alpha = 0.7f)
                 )
                 Spacer(modifier = Modifier.height(3.dp))
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.ExtraBold,
-                    color = ObsidianInk,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                AnimatedContent(
+                    targetState = title,
+                    transitionSpec = { fadeIn(tween(220)) togetherWith fadeOut(tween(180)) },
+                    label = "heroTitleAnim"
+                ) { currentTitle ->
+                    Text(
+                        text = currentTitle,
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = ObsidianInk,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
                     text = subtitle,
                     style = MaterialTheme.typography.bodySmall,
                     fontWeight = FontWeight.Medium,
-                    color = ObsidianInk.copy(alpha = 0.78f),
+                    color = ObsidianInk.copy(alpha = 0.8f),
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -460,11 +706,11 @@ private fun AmberHeroProgressCard(
                 modifier = Modifier.size(56.dp)
             ) {
                 CircularProgressIndicator(
-                    progress = clamped / 100f,
+                    progress = animatedProgress,
                     modifier = Modifier.fillMaxSize(),
-                    strokeWidth = 3.5.dp,
+                    strokeWidth = 4.dp,
                     color = ObsidianInk,
-                    trackColor = ObsidianInk.copy(alpha = 0.18f)
+                    trackColor = ObsidianInk.copy(alpha = 0.16f)
                 )
                 Text(
                     text = "$clamped%",
@@ -489,6 +735,11 @@ private fun UnderlineTabRow(
     ) {
         tabs.forEachIndexed { index, label ->
             val selected = index == selectedIndex
+            val indicatorColor by animateColorAsState(
+                targetValue = if (selected) AmberPrimary else Color.Transparent,
+                animationSpec = tween(220),
+                label = "underlineColor"
+            )
             Column(
                 modifier = Modifier
                     .clickable { onSelect(index) }
@@ -509,9 +760,9 @@ private fun UnderlineTabRow(
                 Box(
                     modifier = Modifier
                         .width(44.dp)
-                        .height(2.5.dp)
+                        .height(3.dp)
                         .clip(CircleShape)
-                        .background(if (selected) AmberPrimary else Color.Transparent)
+                        .background(indicatorColor)
                 )
             }
         }
@@ -520,6 +771,10 @@ private fun UnderlineTabRow(
 
 @Composable
 fun KitScreen(
+    kits: List<String>,
+    activeKit: String,
+    onSelectKit: (String) -> Unit,
+    onAddKitClick: () -> Unit,
     medicines: List<Medicine>,
     isDarkTheme: Boolean,
     onOpenScanner: () -> Unit,
@@ -554,52 +809,120 @@ fun KitScreen(
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 16.dp, bottom = 28.dp),
+        contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 14.dp, bottom = 28.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // Заголовок в стиле Tasks + кнопка +
+        // Шапка с переключателем аптечек (Дом / Дача / +) и кнопкой сканера
         item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column {
-                    Text(
-                        text = "Аптечка",
-                        style = MaterialTheme.typography.headlineMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onBackground
-                    )
-                    Text(
-                        text = "В наличии: ${medicines.size} поз. • Требуют внимания: $attentionCount",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                Surface(
-                    onClick = onOpenScanner,
-                    shape = RoundedCornerShape(14.dp),
-                    color = AmberPrimary,
-                    modifier = Modifier.size(44.dp)
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Rounded.QrCodeScanner,
-                            contentDescription = "Сканировать",
-                            tint = ObsidianInk,
-                            modifier = Modifier.size(22.dp)
+                    Column {
+                        Text(
+                            text = "Аптечка • $activeKit",
+                            style = MaterialTheme.typography.headlineSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onBackground
                         )
+                        Text(
+                            text = "В наличии: ${medicines.size} поз. • Требуют внимания: $attentionCount",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Surface(
+                        onClick = onOpenScanner,
+                        shape = RoundedCornerShape(14.dp),
+                        color = AmberPrimary,
+                        modifier = Modifier.size(44.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.QrCodeScanner,
+                                contentDescription = "Сканировать",
+                                tint = ObsidianInk,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                    }
+                }
+
+                // Лента переключения аптечек + кнопка добавления новой
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    items(kits) { kitName ->
+                        val isCurrent = kitName.equals(activeKit, ignoreCase = true)
+                        Surface(
+                            onClick = { onSelectKit(kitName) },
+                            shape = RoundedCornerShape(11.dp),
+                            color = if (isCurrent) AmberPrimary else MaterialTheme.colorScheme.surface,
+                            border = if (!isDarkTheme && !isCurrent) {
+                                BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                            } else {
+                                null
+                            }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 13.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Inventory2,
+                                    contentDescription = null,
+                                    tint = if (isCurrent) ObsidianInk else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Text(
+                                    text = kitName,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (isCurrent) ObsidianInk else MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        }
+                    }
+                    item {
+                        Surface(
+                            onClick = onAddKitClick,
+                            shape = RoundedCornerShape(11.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Add,
+                                    contentDescription = "Добавить аптечку",
+                                    tint = if (isDarkTheme) AmberPrimary else ObsidianInk,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = "Аптечка",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        }
                     }
                 }
             }
         }
 
-        // Жёлтая Hero-карточка в стиле SVO — SGN 30%
+        // Жёлтая Hero-карточка состояния аптечки
         item {
+            val prepWord = pluralizeRu(medicines.size, "препарат", "препарата", "препаратов")
             AmberHeroProgressCard(
-                eyebrow = "ДОМАШНЯЯ АПТЕЧКА",
-                title = "${medicines.size} препаратов",
+                eyebrow = "Аптечка «$activeKit»",
+                title = "${medicines.size} $prepWord",
                 subtitle = if (attentionCount > 0) {
                     "Истекает или просрочено: $attentionCount • Нажми, чтобы проверить"
                 } else {
@@ -616,7 +939,7 @@ fun KitScreen(
             )
         }
 
-        // Строка поиска в стиле тёмного инпута Airbasket
+        // Строка поиска
         item {
             OutlinedTextField(
                 value = searchQuery,
@@ -649,12 +972,12 @@ fun KitScreen(
                     focusedContainerColor = MaterialTheme.colorScheme.surface,
                     unfocusedContainerColor = MaterialTheme.colorScheme.surface,
                     focusedBorderColor = AmberPrimary,
-                    unfocusedBorderColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)
+                    unfocusedBorderColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)
                 )
             )
         }
 
-        // Фильтры-категории
+        // Фильтры
         item {
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(filters) { filter ->
@@ -662,7 +985,12 @@ fun KitScreen(
                     Surface(
                         onClick = { selectedFilter = filter },
                         shape = RoundedCornerShape(10.dp),
-                        color = if (active) AmberPrimary else MaterialTheme.colorScheme.surface
+                        color = if (active) AmberPrimary else MaterialTheme.colorScheme.surface,
+                        border = if (!isDarkTheme && !active) {
+                            BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                        } else {
+                            null
+                        }
                     ) {
                         Text(
                             text = filter,
@@ -676,7 +1004,6 @@ fun KitScreen(
             }
         }
 
-        // Заголовок секции как "2 Requests / 189 Inprogress"
         item {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -692,8 +1019,8 @@ fun KitScreen(
                 Text(
                     text = "+ Сканировать пачку",
                     style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = if (isDarkTheme) AmberPrimary else MaterialTheme.colorScheme.onBackground,
+                    fontWeight = FontWeight.Bold,
+                    color = if (isDarkTheme) AmberPrimary else AmberTextLightMode,
                     modifier = Modifier.clickable(onClick = onOpenScanner)
                 )
             }
@@ -704,20 +1031,21 @@ fun KitScreen(
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(18.dp),
-                    color = MaterialTheme.colorScheme.surface
+                    color = MaterialTheme.colorScheme.surface,
+                    border = if (!isDarkTheme) BorderStroke(1.dp, MaterialTheme.colorScheme.outline) else null
                 ) {
                     Column(
                         modifier = Modifier.padding(28.dp),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
                         Text(
-                            text = "Ничего не нашлось",
+                            text = if (medicines.isEmpty()) "В аптечке «$activeKit» пока пусто" else "Ничего не нашлось",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.SemiBold
                         )
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
-                            text = "Измени фильтр или отсканируй новую упаковку",
+                            text = "Нажми «+ Сканировать пачку», чтобы добавить лекарство",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -750,7 +1078,12 @@ fun MedicineCard(
         ExpiryStatus.EXPIRED -> if (isDarkTheme) ErrorDark else ErrorLight
     }
 
-    val stockFraction = (medicine.quantity.coerceIn(0, 30) / 30f).coerceIn(0.08f, 1f)
+    val targetStock = (medicine.quantity.coerceIn(0, 30) / 30f).coerceIn(0.08f, 1f)
+    val animatedStock by animateFloatAsState(
+        targetValue = targetStock,
+        animationSpec = tween(durationMillis = 350, easing = FastOutSlowInEasing),
+        label = "stockBarAnim"
+    )
     val barColor = when (medicine.expiryStatus) {
         ExpiryStatus.EXPIRED -> if (isDarkTheme) ErrorDark else ErrorLight
         else -> AmberPrimary
@@ -762,7 +1095,8 @@ fun MedicineCard(
             .clip(RoundedCornerShape(18.dp))
             .clickable(onClick = onClick),
         shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.surface
+        color = MaterialTheme.colorScheme.surface,
+        border = if (!isDarkTheme) BorderStroke(1.dp, MaterialTheme.colorScheme.outline) else null
     ) {
         Row(
             modifier = Modifier
@@ -846,9 +1180,8 @@ fun MedicineCard(
 
                 Spacer(modifier = Modifier.height(8.dp))
 
-                // Тонкая полоска прогресса как в блоке Requests референса
                 LinearProgressIndicator(
-                    progress = stockFraction,
+                    progress = animatedStock,
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(3.dp)
@@ -884,7 +1217,7 @@ fun MedicineCard(
 }
 
 @Composable
-private fun KeyValueRow(label: String, value: String, highlight: Boolean = false) {
+private fun KeyValueRow(label: String, value: String, highlight: Boolean = false, isDarkTheme: Boolean = true) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -901,7 +1234,11 @@ private fun KeyValueRow(label: String, value: String, highlight: Boolean = false
             text = value,
             style = MaterialTheme.typography.bodyMedium,
             fontWeight = FontWeight.SemiBold,
-            color = if (highlight) AmberPrimary else MaterialTheme.colorScheme.onSurface
+            color = if (highlight) {
+                if (isDarkTheme) AmberPrimary else AmberTextLightMode
+            } else {
+                MaterialTheme.colorScheme.onSurface
+            }
         )
     }
 }
@@ -968,7 +1305,6 @@ fun MedicineDetailsSheet(
             .padding(bottom = 28.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // Верхний фотоблок в стиле экрана детализации Airbasket
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1066,8 +1402,8 @@ fun MedicineDetailsSheet(
         Text(
             text = "Годен до: $exactDateText (${medicine.formattedExpiry})",
             style = MaterialTheme.typography.labelMedium,
-            fontWeight = FontWeight.SemiBold,
-            color = if (isDarkTheme) AmberPrimary else WarningLight
+            fontWeight = FontWeight.Bold,
+            color = if (isDarkTheme) AmberPrimary else AmberTextLightMode
         )
 
         Text(
@@ -1076,19 +1412,19 @@ fun MedicineDetailsSheet(
             fontWeight = FontWeight.Bold
         )
 
-        // Таблица параметров в стиле карточки SGN - HAN
         Surface(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(16.dp),
             color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
         ) {
             Column(modifier = Modifier.padding(14.dp)) {
+                KeyValueRow("Аптечка", medicine.kitName)
                 val showSubstance = medicine.activeSubstance.isNotBlank() &&
                     !medicine.name.contains(medicine.activeSubstance, ignoreCase = true)
                 if (showSubstance) {
                     KeyValueRow("Действующее вещество", medicine.activeSubstance)
                 }
-                KeyValueRow("Остаток", "${medicine.quantity} ${medicine.unit}", highlight = isDarkTheme)
+                KeyValueRow("Остаток", "${medicine.quantity} ${medicine.unit}", highlight = true, isDarkTheme = isDarkTheme)
                 if (medicine.tags.isNotEmpty()) {
                     KeyValueRow("Категории", medicine.tags.joinToString(", "))
                 }
@@ -1169,6 +1505,7 @@ fun MedicineDetailsSheet(
 @Composable
 fun CourseSetupSheet(
     medicine: Medicine,
+    isDarkTheme: Boolean,
     onDismiss: () -> Unit,
     onSaveCourse: (List<IntakeItem>) -> Unit
 ) {
@@ -1244,8 +1581,8 @@ fun CourseSetupSheet(
         Text(
             text = medicine.name,
             style = MaterialTheme.typography.titleMedium,
-            color = AmberPrimary,
-            fontWeight = FontWeight.SemiBold
+            color = if (isDarkTheme) AmberPrimary else AmberTextLightMode,
+            fontWeight = FontWeight.Bold
         )
 
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1294,7 +1631,12 @@ fun CourseSetupSheet(
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(Icons.Rounded.AccessTime, null, tint = AmberPrimary, modifier = Modifier.size(16.dp))
+                            Icon(
+                                Icons.Rounded.AccessTime,
+                                null,
+                                tint = if (isDarkTheme) AmberPrimary else ObsidianInk,
+                                modifier = Modifier.size(16.dp)
+                            )
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
                                 text = "Приём ${index + 1}: $timeStr",
@@ -1461,10 +1803,11 @@ fun CourseSetupSheet(
 @Composable
 fun IntakeScreen(
     items: List<IntakeItem>,
+    isDarkTheme: Boolean,
     onToggleTaken: (IntakeItem) -> Unit,
     onDeleteIntake: (IntakeItem) -> Unit
 ) {
-    var selectedTabIdx by remember { mutableIntStateOf(1) } // 0 = Вчера, 1 = Сегодня, 2 = Завтра
+    var selectedTabIdx by remember { mutableIntStateOf(1) }
     val offsetDays = selectedTabIdx - 1
 
     val today = remember { LocalDate.now() }
@@ -1507,14 +1850,14 @@ fun IntakeScreen(
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 16.dp, bottom = 32.dp),
+        contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 14.dp, bottom = 32.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         item {
             Column {
                 Text(
                     text = "Приём",
-                    style = MaterialTheme.typography.headlineMedium,
+                    style = MaterialTheme.typography.headlineSmall,
                     fontWeight = FontWeight.Bold
                 )
                 Text(
@@ -1525,7 +1868,6 @@ fun IntakeScreen(
             }
         }
 
-        // Главный дашборд дня в фирменном жёлтом цвете с кольцом %
         item {
             AmberHeroProgressCard(
                 eyebrow = "ДАШБОРД ПРИЁМА",
@@ -1543,7 +1885,6 @@ fun IntakeScreen(
             )
         }
 
-        // Активные курсы в стиле карточек Trips (SGN - HAN) с ключевыми полями
         if (activeCourses.isNotEmpty()) {
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1559,10 +1900,16 @@ fun IntakeScreen(
                             } else {
                                 100
                             }
+                            val animatedCourseRing by animateFloatAsState(
+                                targetValue = coursePercent / 100f,
+                                animationSpec = tween(durationMillis = 500, easing = FastOutSlowInEasing),
+                                label = "courseRing"
+                            )
                             Surface(
                                 modifier = Modifier.width(235.dp),
                                 shape = RoundedCornerShape(18.dp),
-                                color = MaterialTheme.colorScheme.surface
+                                color = MaterialTheme.colorScheme.surface,
+                                border = if (!isDarkTheme) BorderStroke(1.dp, MaterialTheme.colorScheme.outline) else null
                             ) {
                                 Column(
                                     modifier = Modifier.padding(14.dp),
@@ -1587,7 +1934,7 @@ fun IntakeScreen(
                                             modifier = Modifier.size(34.dp)
                                         ) {
                                             CircularProgressIndicator(
-                                                progress = coursePercent / 100f,
+                                                progress = animatedCourseRing,
                                                 modifier = Modifier.fillMaxSize(),
                                                 strokeWidth = 2.5.dp,
                                                 color = AmberPrimary,
@@ -1601,9 +1948,9 @@ fun IntakeScreen(
                                             )
                                         }
                                     }
-                                    HorizontalDivider(
+                                    Divider(
                                         thickness = 0.5.dp,
-                                        color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)
+                                        color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)
                                     )
                                     KeyValueRow("Разовая доза", course.doseText)
                                     KeyValueRow("Режим", "${course.timesPerDay} р/день")
@@ -1619,7 +1966,6 @@ fun IntakeScreen(
             }
         }
 
-        // Вкладки Вчера / Сегодня / Завтра с жёлтым подчёркиванием как на макете
         item {
             UnderlineTabRow(
                 tabs = listOf("Вчера", "Сегодня", "Завтра"),
@@ -1633,7 +1979,8 @@ fun IntakeScreen(
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(18.dp),
-                    color = MaterialTheme.colorScheme.surface
+                    color = MaterialTheme.colorScheme.surface,
+                    border = if (!isDarkTheme) BorderStroke(1.dp, MaterialTheme.colorScheme.outline) else null
                 ) {
                     Column(
                         modifier = Modifier.padding(24.dp),
@@ -1657,7 +2004,8 @@ fun IntakeScreen(
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(18.dp),
-                    color = MaterialTheme.colorScheme.surface
+                    color = MaterialTheme.colorScheme.surface,
+                    border = if (!isDarkTheme) BorderStroke(1.dp, MaterialTheme.colorScheme.outline) else null
                 ) {
                     Row(
                         modifier = Modifier
@@ -1669,7 +2017,7 @@ fun IntakeScreen(
                             Text(
                                 text = "${item.timeText} • ${item.period} • ${item.doseText}",
                                 style = MaterialTheme.typography.labelMedium,
-                                color = AmberPrimary,
+                                color = if (isDarkTheme) AmberPrimary else AmberTextLightMode,
                                 fontWeight = FontWeight.Bold
                             )
                             Spacer(modifier = Modifier.height(3.dp))
@@ -1749,9 +2097,11 @@ private data class CourseSummary(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AddMedicineSheet(
+    targetKitName: String,
     existingMedicines: List<Medicine>,
     deviceId: String,
     isPro: Boolean,
+    isDarkTheme: Boolean,
     freeScansLeft: Int,
     onAiScanConsumed: () -> Unit,
     onOpenProTab: () -> Unit,
@@ -1872,6 +2222,12 @@ fun AddMedicineSheet(
             .padding(bottom = 28.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        Text(
+            text = "Добавление в аптечку «$targetKitName»",
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.Bold
+        )
+
         CameraScannerSection(
             hasScannedData = hasScannedData || nameResolvedFromDb,
             photoSaved = photoPath != null,
@@ -1916,7 +2272,7 @@ fun AddMedicineSheet(
                     Icon(
                         Icons.Rounded.AutoAwesome,
                         contentDescription = null,
-                        tint = AmberPrimary,
+                        tint = if (isDarkTheme) AmberPrimary else AmberTextLightMode,
                         modifier = Modifier.size(18.dp)
                     )
                 }
@@ -2037,7 +2393,11 @@ fun AddMedicineSheet(
                 Text(
                     text = if (expiryDetected) "✓ Срок подтверждён" else "Проверь дату на торце пачки",
                     style = MaterialTheme.typography.labelSmall,
-                    color = if (expiryDetected) AmberPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = if (expiryDetected) {
+                        if (isDarkTheme) AmberPrimary else AmberTextLightMode
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
                     modifier = Modifier.padding(start = 6.dp)
                 )
             }
@@ -2081,7 +2441,8 @@ fun AddMedicineSheet(
                             expiryEpochDay = expiryDate.toEpochDay(),
                             tagsCsv = selectedTags.joinToString(", "),
                             photoPath = photoPath,
-                            barcode = barcode
+                            barcode = barcode,
+                            kitName = targetKitName
                         )
                     )
                 }
@@ -2096,7 +2457,7 @@ fun AddMedicineSheet(
                 contentColor = ObsidianInk
             )
         ) {
-            Text("Сохранить в аптечку", fontWeight = FontWeight.Bold)
+            Text("Сохранить в «$targetKitName»", fontWeight = FontWeight.Bold)
         }
     }
 }
@@ -2105,6 +2466,12 @@ fun AddMedicineSheet(
 @Composable
 fun ProAndSettingsScreen(
     isPro: Boolean,
+    isDarkTheme: Boolean,
+    kits: List<String>,
+    activeKit: String,
+    onSelectKitAndOpen: (String) -> Unit,
+    onAddKitClick: () -> Unit,
+    onDeleteKit: (String) -> Unit,
     freeScansLeft: Int,
     notificationsEnabled: Boolean,
     onToggleNotifications: (Boolean) -> Unit,
@@ -2121,7 +2488,7 @@ fun ProAndSettingsScreen(
             text = {
                 Text(
                     "Оплата через RuStore Pay подключается при финальной публикации. " +
-                        "Для проверки безлимитного режима нажми «Активировать демо-PRO»."
+                        "Для проверки безлимитного режима и создания нескольких аптечек нажми «Активировать демо-PRO»."
                 )
             },
             confirmButton = {
@@ -2148,12 +2515,12 @@ fun ProAndSettingsScreen(
         item {
             Text(
                 text = "Профиль и PRO",
-                style = MaterialTheme.typography.headlineMedium,
+                style = MaterialTheme.typography.headlineSmall,
                 fontWeight = FontWeight.Bold
             )
         }
 
-        // Фирменная жёлтая PRO-карточка
+        // Карточка PRO
         item {
             Surface(
                 modifier = Modifier.fillMaxWidth(),
@@ -2176,8 +2543,8 @@ fun ProAndSettingsScreen(
                     )
                     Text(
                         text = "• Безлимитное ИИ-распознавание лекарств по фото\n" +
-                            "• Семейный доступ с синхронизацией в реальном времени\n" +
                             "• Неограниченное число аптечек (Дом, Дача, Машина)\n" +
+                            "• Семейный доступ с синхронизацией в реальном времени\n" +
                             "• Авто-список покупок и поиск аналогов по составу",
                         style = MaterialTheme.typography.bodyMedium,
                         color = ObsidianInk.copy(alpha = 0.85f)
@@ -2200,7 +2567,7 @@ fun ProAndSettingsScreen(
                         colors = ButtonDefaults.buttonColors(
                             containerColor = ObsidianInk,
                             contentColor = AmberPrimary,
-                            disabledContainerColor = ObsidianInk.copy(alpha = 0.85f),
+                            disabledContainerColor = ObsidianInk.copy(alpha = 0.88f),
                             disabledContentColor = AmberPrimary
                         )
                     ) {
@@ -2213,12 +2580,113 @@ fun ProAndSettingsScreen(
             }
         }
 
+        // Управление аптечками (Дом, Дача, Машина + создание новой)
+        item {
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(18.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = if (!isDarkTheme) BorderStroke(1.dp, MaterialTheme.colorScheme.outline) else null
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Мои аптечки (${kits.size})",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Surface(
+                            onClick = onAddKitClick,
+                            shape = RoundedCornerShape(10.dp),
+                            color = AmberPrimary
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(Icons.Rounded.Add, null, tint = ObsidianInk, modifier = Modifier.size(16.dp))
+                                Text(
+                                    text = "Добавить",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = ObsidianInk
+                                )
+                            }
+                        }
+                    }
+
+                    kits.forEach { kit ->
+                        val isCurrent = kit.equals(activeKit, ignoreCase = true)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(
+                                    if (isCurrent) {
+                                        AmberPrimary.copy(alpha = if (isDarkTheme) 0.16f else 0.28f)
+                                    } else {
+                                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                                    }
+                                )
+                                .clickable { onSelectKitAndOpen(kit) }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Inventory2,
+                                contentDescription = null,
+                                tint = if (isDarkTheme) AmberPrimary else ObsidianInk,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Text(
+                                text = kit,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (isCurrent) {
+                                Text(
+                                    text = "Активна",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (isDarkTheme) AmberPrimary else AmberTextLightMode
+                                )
+                            }
+                            if (kit != "Дом") {
+                                IconButton(
+                                    onClick = { onDeleteKit(kit) },
+                                    modifier = Modifier.size(28.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.DeleteOutline,
+                                        contentDescription = "Удалить аптечку",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(17.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         // Выбор темы: Тёмная / Светлая / Система
         item {
             Surface(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(18.dp),
-                color = MaterialTheme.colorScheme.surface
+                color = MaterialTheme.colorScheme.surface,
+                border = if (!isDarkTheme) BorderStroke(1.dp, MaterialTheme.colorScheme.outline) else null
             ) {
                 Column(
                     modifier = Modifier.padding(16.dp),
@@ -2259,7 +2727,8 @@ fun ProAndSettingsScreen(
             Surface(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(18.dp),
-                color = MaterialTheme.colorScheme.surface
+                color = MaterialTheme.colorScheme.surface,
+                border = if (!isDarkTheme) BorderStroke(1.dp, MaterialTheme.colorScheme.outline) else null
             ) {
                 Row(
                     modifier = Modifier.padding(16.dp),
@@ -2272,7 +2741,11 @@ fun ProAndSettingsScreen(
                             .background(MaterialTheme.colorScheme.surfaceVariant),
                         contentAlignment = Alignment.Center
                     ) {
-                        Icon(Icons.Rounded.NotificationsActive, contentDescription = null, tint = AmberPrimary)
+                        Icon(
+                            Icons.Rounded.NotificationsActive,
+                            contentDescription = null,
+                            tint = if (isDarkTheme) AmberPrimary else ObsidianInk
+                        )
                     }
                     Spacer(modifier = Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {
@@ -2295,7 +2768,8 @@ fun ProAndSettingsScreen(
             Surface(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(18.dp),
-                color = MaterialTheme.colorScheme.surface
+                color = MaterialTheme.colorScheme.surface,
+                border = if (!isDarkTheme) BorderStroke(1.dp, MaterialTheme.colorScheme.outline) else null
             ) {
                 Row(
                     modifier = Modifier.padding(16.dp),
@@ -2308,39 +2782,11 @@ fun ProAndSettingsScreen(
                             .background(MaterialTheme.colorScheme.surfaceVariant),
                         contentAlignment = Alignment.Center
                     ) {
-                        Icon(Icons.Rounded.Group, contentDescription = null, tint = AmberPrimary)
-                    }
-                    Spacer(modifier = Modifier.width(12.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("Семейная аптечка", fontWeight = FontWeight.SemiBold)
-                        Text(
-                            if (isPro) "Готова к синхронизации в облаке" else "Доступно в Аптечка PRO",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        Icon(
+                            Icons.Rounded.Favorite,
+                            contentDescription = null,
+                            tint = if (isDarkTheme) AmberPrimary else ObsidianInk
                         )
-                    }
-                }
-            }
-        }
-
-        item {
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(18.dp),
-                color = MaterialTheme.colorScheme.surface
-            ) {
-                Row(
-                    modifier = Modifier.padding(16.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(44.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(MaterialTheme.colorScheme.surfaceVariant),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(Icons.Rounded.Favorite, contentDescription = null, tint = AmberPrimary)
                     }
                     Spacer(modifier = Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {
@@ -2365,11 +2811,16 @@ private fun ThemeOptionPill(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val bg by animateColorAsState(
+        targetValue = if (selected) AmberPrimary else MaterialTheme.colorScheme.surfaceVariant,
+        animationSpec = tween(220),
+        label = "themePillBg"
+    )
     Surface(
         onClick = onClick,
         modifier = modifier,
         shape = RoundedCornerShape(12.dp),
-        color = if (selected) AmberPrimary else MaterialTheme.colorScheme.surfaceVariant
+        color = bg
     ) {
         Row(
             modifier = Modifier.padding(vertical = 11.dp, horizontal = 8.dp),
