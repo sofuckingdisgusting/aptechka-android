@@ -21,7 +21,8 @@ data class AiMedicineData(
     val expiryYear: Int? = null,
     val quantity: Int? = null,
     val unit: String = "шт.",
-    val tags: List<String> = emptyList()
+    val tags: List<String> = emptyList(),
+    val fromCache: Boolean = false
 )
 
 sealed class GigaChatResult {
@@ -31,12 +32,17 @@ sealed class GigaChatResult {
 
 object GigaChatVisionService {
 
-    // ВСТАВЬ СЮДА СВОЮ ПУБЛИЧНУЮ ССЫЛКУ ИЗ YANDEX CLOUD:
-    private const val YANDEX_FUNCTION_URL = "https://zwaidooiqtjlccegcukd.supabase.co/functions/v1/gigachat-scanne"
+    // ВСТАВЬ СЮДА СВОЙ URL ИЗ SUPABASE (https://<твой-проект>.supabase.co/functions/v1/gigachat-scanner):
+    private const val SUPABASE_FUNCTION_URL = "https://zwaidooiqtjlccegcukd.supabase.co/functions/v1/gigachat-scanne"
 
-    suspend fun analyzeMedicinePhoto(photoPath: String): GigaChatResult = withContext(Dispatchers.IO) {
-        if (YANDEX_FUNCTION_URL.contains("ВСТАВЬ_СВОЙ_ID")) {
-            return@withContext GigaChatResult.Error("Не указана ссылка на сервер в GigaChatVisionService.kt")
+    suspend fun analyzeMedicinePhoto(
+        photoPath: String,
+        barcode: String = "",
+        deviceId: String = "",
+        skipCache: Boolean = false
+    ): GigaChatResult = withContext(Dispatchers.IO) {
+        if (SUPABASE_FUNCTION_URL.contains("ВСТАВЬ_СВОЙ_ПРОЕКТ")) {
+            return@withContext GigaChatResult.Error("Не указан URL функции Supabase в GigaChatVisionService.kt")
         }
 
         try {
@@ -46,15 +52,19 @@ object GigaChatVisionService {
             val base64Image = Base64.encodeToString(jpegBytes, Base64.NO_WRAP)
             val requestPayload = JSONObject().apply {
                 put("imageBase64", base64Image)
+                if (barcode.isNotBlank()) put("barcode", barcode)
+                if (deviceId.isNotBlank()) put("deviceId", deviceId)
+                if (skipCache) put("skipCache", true)
             }.toString()
 
-            val conn = (URL(YANDEX_FUNCTION_URL).openConnection() as HttpURLConnection).apply {
+            val conn = (URL(SUPABASE_FUNCTION_URL).openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
                 doOutput = true
                 connectTimeout = 15_000
-                readTimeout = 25_000
+                readTimeout = 35_000
                 setRequestProperty("Content-Type", "application/json; charset=utf-8")
                 setRequestProperty("Accept", "application/json")
+                setRequestProperty("X-App-Client", "ru.aptechka.android")
             }
 
             try {
@@ -93,7 +103,7 @@ object GigaChatVisionService {
 
             val name = json.optString("name").trim()
             if (name.isBlank()) {
-                return@runCatching GigaChatResult.Error("Нейросеть не нашла название препарата")
+                return@runCatching GigaChatResult.Error("Не удалось прочитать название препарата")
             }
 
             val month = if (json.isNull("expiryMonth")) null else json.optInt("expiryMonth", -1).takeIf { it in 1..12 }
@@ -120,7 +130,8 @@ object GigaChatVisionService {
                     expiryYear = year,
                     quantity = qty,
                     unit = json.optString("unit").trim().ifBlank { "шт." },
-                    tags = tags
+                    tags = tags,
+                    fromCache = json.optBoolean("fromCache", false)
                 )
             )
         }.getOrElse {
@@ -132,27 +143,51 @@ object GigaChatVisionService {
         val file = File(photoPath)
         if (!file.exists()) return null
 
-        val original = BitmapFactory.decodeFile(photoPath) ?: return null
-        val rotated = rotateByExif(original, photoPath)
-
         val maxSide = 1024
+
+        // 1. Читаем только размеры без загрузки 48 Мп в оперативную память
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(photoPath, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+
+        var inSampleSize = 1
+        while (bounds.outWidth / inSampleSize > maxSide * 2 || bounds.outHeight / inSampleSize > maxSide * 2) {
+            inSampleSize *= 2
+        }
+
+        val decodeOptions = BitmapFactory.Options().apply {
+            this.inSampleSize = inSampleSize
+            inPreferredConfig = Bitmap.Config.RGB_565
+        }
+        val sampled = BitmapFactory.decodeFile(photoPath, decodeOptions) ?: return null
+        val rotated = rotateByExif(sampled, photoPath)
+        if (rotated !== sampled) {
+            sampled.recycle()
+        }
+
         val width = rotated.width
         val height = rotated.height
         val scaled = if (width > maxSide || height > maxSide) {
             val ratio = maxSide.toFloat() / maxOf(width, height)
-            Bitmap.createScaledBitmap(
-                rotated,
-                (width * ratio).toInt().coerceAtLeast(1),
-                (height * ratio).toInt().coerceAtLeast(1),
-                true
-            )
+            val targetW = (width * ratio).toInt().coerceAtLeast(1)
+            val targetH = (height * ratio).toInt().coerceAtLeast(1)
+            Bitmap.createScaledBitmap(rotated, targetW, targetH, true).also {
+                if (it !== rotated) rotated.recycle()
+            }
         } else {
             rotated
         }
 
-        val stream = ByteArrayOutputStream()
-        scaled.compress(Bitmap.CompressFormat.JPEG, 82, stream)
-        return stream.toByteArray()
+        return try {
+            ByteArrayOutputStream().use { stream ->
+                scaled.compress(Bitmap.CompressFormat.JPEG, 82, stream)
+                stream.toByteArray()
+            }
+        } finally {
+            if (!scaled.isRecycled) {
+                scaled.recycle()
+            }
+        }
     }
 
     private fun rotateByExif(bitmap: Bitmap, path: String): Bitmap {
