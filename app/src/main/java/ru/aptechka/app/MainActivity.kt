@@ -36,11 +36,14 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.core.content.ContextCompat
@@ -74,7 +77,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             val prefs = remember { getSharedPreferences("aptechka_prefs", Context.MODE_PRIVATE) }
             var themeMode by remember {
-                mutableStateOf(prefs.getString("theme_mode", "system") ?: "system")
+                mutableStateOf(prefs.getString("theme_mode", "dark") ?: "dark")
             }
             val systemDark = isSystemInDarkTheme()
             val isDark = when (themeMode) {
@@ -167,56 +170,10 @@ fun AptechkaApp(
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         bottomBar = {
-            NavigationBar(
-                containerColor = MaterialTheme.colorScheme.surface,
-                tonalElevation = 2.dp
-            ) {
-                NavigationBarItem(
-                    selected = selectedTab == 0,
-                    onClick = { selectedTab = 0 },
-                    icon = { Icon(Icons.Rounded.MedicalServices, contentDescription = null) },
-                    label = { Text("Аптечка") },
-                    colors = NavigationBarItemDefaults.colors(
-                        selectedIconColor = MaterialTheme.colorScheme.primary,
-                        selectedTextColor = MaterialTheme.colorScheme.primary,
-                        indicatorColor = MaterialTheme.colorScheme.primaryContainer
-                    )
-                )
-                NavigationBarItem(
-                    selected = selectedTab == 1,
-                    onClick = { selectedTab = 1 },
-                    icon = { Icon(Icons.Rounded.Schedule, contentDescription = null) },
-                    label = { Text("Приём") },
-                    colors = NavigationBarItemDefaults.colors(
-                        selectedIconColor = MaterialTheme.colorScheme.primary,
-                        selectedTextColor = MaterialTheme.colorScheme.primary,
-                        indicatorColor = MaterialTheme.colorScheme.primaryContainer
-                    )
-                )
-                NavigationBarItem(
-                    selected = selectedTab == 2,
-                    onClick = { selectedTab = 2 },
-                    icon = { Icon(Icons.Rounded.WorkspacePremium, contentDescription = null) },
-                    label = { Text("Семья и PRO") },
-                    colors = NavigationBarItemDefaults.colors(
-                        selectedIconColor = MaterialTheme.colorScheme.primary,
-                        selectedTextColor = MaterialTheme.colorScheme.primary,
-                        indicatorColor = MaterialTheme.colorScheme.primaryContainer
-                    )
-                )
-            }
-        },
-        floatingActionButton = {
-            if (selectedTab == 0) {
-                ExtendedFloatingActionButton(
-                    onClick = { showAddSheet = true },
-                    containerColor = MaterialTheme.colorScheme.primary,
-                    contentColor = MaterialTheme.colorScheme.onPrimary,
-                    shape = RoundedCornerShape(20.dp),
-                    icon = { Icon(Icons.Rounded.QrCodeScanner, contentDescription = null) },
-                    text = { Text("Сканировать", fontWeight = FontWeight.SemiBold) }
-                )
-            }
+            AirbasketBottomBar(
+                selectedTab = selectedTab,
+                onSelectTab = { selectedTab = it }
+            )
         }
     ) { innerPadding ->
         Box(modifier = Modifier.padding(innerPadding)) {
@@ -224,6 +181,7 @@ fun AptechkaApp(
                 0 -> KitScreen(
                     medicines = medicines,
                     isDarkTheme = isDarkTheme,
+                    onOpenScanner = { showAddSheet = true },
                     onDecrement = { id ->
                         scope.launch { medicineDao.changeQuantity(id, -1) }
                     },
@@ -286,6 +244,7 @@ fun AptechkaApp(
         ) {
             MedicineDetailsSheet(
                 medicine = current,
+                isDarkTheme = isDarkTheme,
                 onPhotoUpdated = { newPath ->
                     scope.launch {
                         current.photoPath?.takeIf { it != newPath }?.let { oldPath ->
@@ -367,15 +326,210 @@ fun AptechkaApp(
 }
 
 @Composable
+private fun AirbasketBottomBar(
+    selectedTab: Int,
+    onSelectTab: (Int) -> Unit
+) {
+    val navItems = listOf(
+        Triple(0, "Аптечка", Icons.Rounded.MedicalServices),
+        Triple(1, "Приём", Icons.Rounded.Schedule),
+        Triple(2, "PRO", Icons.Rounded.Person)
+    )
+
+    Surface(
+        color = MaterialTheme.colorScheme.surface,
+        tonalElevation = 4.dp
+    ) {
+        Column {
+            Divider(
+                thickness = 0.5.dp,
+                color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                navItems.forEach { (index, title, icon) ->
+                    val isSelected = selectedTab == index
+                    if (isSelected) {
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(AmberPrimary)
+                                .clickable { onSelectTab(index) }
+                                .padding(horizontal = 18.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = icon,
+                                contentDescription = title,
+                                tint = ObsidianInk,
+                                modifier = Modifier.size(19.dp)
+                            )
+                            Text(
+                                text = title,
+                                color = ObsidianInk,
+                                fontWeight = FontWeight.Bold,
+                                style = MaterialTheme.typography.labelLarge
+                            )
+                        }
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable { onSelectTab(index) }
+                                .padding(horizontal = 18.dp, vertical = 10.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = icon,
+                                contentDescription = title,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AmberHeroProgressCard(
+    eyebrow: String,
+    title: String,
+    subtitle: String,
+    percent: Int,
+    onClick: (() -> Unit)? = null
+) {
+    val clamped = percent.coerceIn(0, 100)
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(22.dp))
+            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier),
+        shape = RoundedCornerShape(22.dp),
+        color = AmberPrimary
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = 18.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = eyebrow,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = ObsidianInk.copy(alpha = 0.72f)
+                )
+                Spacer(modifier = Modifier.height(3.dp))
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = ObsidianInk,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.Medium,
+                    color = ObsidianInk.copy(alpha = 0.78f),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            Spacer(modifier = Modifier.width(14.dp))
+
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier.size(56.dp)
+            ) {
+                CircularProgressIndicator(
+                    progress = clamped / 100f,
+                    modifier = Modifier.fillMaxSize(),
+                    strokeWidth = 3.5.dp,
+                    color = ObsidianInk,
+                    trackColor = ObsidianInk.copy(alpha = 0.18f)
+                )
+                Text(
+                    text = "$clamped%",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = ObsidianInk
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun UnderlineTabRow(
+    tabs: List<String>,
+    selectedIndex: Int,
+    onSelect: (Int) -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(20.dp)
+    ) {
+        tabs.forEachIndexed { index, label ->
+            val selected = index == selectedIndex
+            Column(
+                modifier = Modifier
+                    .clickable { onSelect(index) }
+                    .padding(vertical = 4.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                    color = if (selected) {
+                        MaterialTheme.colorScheme.onBackground
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    }
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                Box(
+                    modifier = Modifier
+                        .width(44.dp)
+                        .height(2.5.dp)
+                        .clip(CircleShape)
+                        .background(if (selected) AmberPrimary else Color.Transparent)
+                )
+            }
+        }
+    }
+}
+
+@Composable
 fun KitScreen(
     medicines: List<Medicine>,
     isDarkTheme: Boolean,
+    onOpenScanner: () -> Unit,
     onDecrement: (Long) -> Unit,
     onOpenDetails: (Medicine) -> Unit
 ) {
     var searchQuery by remember { mutableStateOf("") }
     var selectedFilter by remember { mutableStateOf("Все") }
     val filters = listOf("Все", "Скоро истекает", "Просрочено", "Боль", "Температура", "Простуда", "ЖКТ", "Аллергия")
+
+    val goodCount = remember(medicines) { medicines.count { it.expiryStatus == ExpiryStatus.GOOD } }
+    val attentionCount = remember(medicines) { medicines.count { it.expiryStatus != ExpiryStatus.GOOD } }
+    val freshPercent = if (medicines.isNotEmpty()) (goodCount * 100) / medicines.size else 100
 
     val filteredMedicines = remember(medicines, searchQuery, selectedFilter) {
         medicines.filter { med ->
@@ -397,8 +551,8 @@ fun KitScreen(
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 96.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 16.dp, bottom = 28.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         item {
             Row(
@@ -408,30 +562,53 @@ fun KitScreen(
             ) {
                 Column {
                     Text(
-                        text = "Домашняя аптечка",
-                        style = MaterialTheme.typography.headlineSmall,
+                        text = "Аптечка",
+                        style = MaterialTheme.typography.headlineMedium,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onBackground
                     )
                     Text(
-                        text = "Позиций в наличии: ${medicines.size}",
-                        style = MaterialTheme.typography.bodyMedium,
+                        text = "В наличии: ${medicines.size} поз. • Требуют внимания: $attentionCount",
+                        style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
                 Surface(
+                    onClick = onOpenScanner,
                     shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.primaryContainer
+                    color = AmberPrimary,
+                    modifier = Modifier.size(44.dp)
                 ) {
-                    Text(
-                        text = "Дом",
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                        fontWeight = FontWeight.SemiBold,
-                        style = MaterialTheme.typography.labelLarge
-                    )
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Rounded.QrCodeScanner,
+                            contentDescription = "Сканировать",
+                            tint = ObsidianInk,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
                 }
             }
+        }
+
+        item {
+            AmberHeroProgressCard(
+                eyebrow = "ДОМАШНЯЯ АПТЕЧКА",
+                title = "${medicines.size} препаратов",
+                subtitle = if (attentionCount > 0) {
+                    "Истекает или просрочено: $attentionCount • Нажми, чтобы проверить"
+                } else {
+                    "Все сроки годности в порядке • Сканер ИИ готов"
+                },
+                percent = freshPercent,
+                onClick = {
+                    selectedFilter = if (attentionCount > 0 && selectedFilter == "Все") {
+                        "Скоро истекает"
+                    } else {
+                        "Все"
+                    }
+                }
+            )
         }
 
         item {
@@ -439,8 +616,20 @@ fun KitScreen(
                 value = searchQuery,
                 onValueChange = { searchQuery = it },
                 modifier = Modifier.fillMaxWidth(),
-                placeholder = { Text("Название, вещество или симптом...") },
-                leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+                placeholder = {
+                    Text(
+                        "Поиск по названию, веществу...",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                },
+                leadingIcon = {
+                    Icon(
+                        Icons.Rounded.Search,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                },
                 trailingIcon = {
                     if (searchQuery.isNotEmpty()) {
                         IconButton(onClick = { searchQuery = "" }) {
@@ -449,10 +638,11 @@ fun KitScreen(
                     }
                 },
                 singleLine = true,
-                shape = RoundedCornerShape(18.dp),
+                shape = RoundedCornerShape(14.dp),
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedContainerColor = MaterialTheme.colorScheme.surface,
                     unfocusedContainerColor = MaterialTheme.colorScheme.surface,
+                    focusedBorderColor = AmberPrimary,
                     unfocusedBorderColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)
                 )
             )
@@ -461,17 +651,43 @@ fun KitScreen(
         item {
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(filters) { filter ->
-                    FilterChip(
-                        selected = selectedFilter == filter,
+                    val active = selectedFilter == filter
+                    Surface(
                         onClick = { selectedFilter = filter },
-                        label = { Text(filter) },
-                        shape = RoundedCornerShape(14.dp),
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                            selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (active) AmberPrimary else MaterialTheme.colorScheme.surface
+                    ) {
+                        Text(
+                            text = filter,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                            color = if (active) ObsidianInk else MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                    )
+                    }
                 }
+            }
+        }
+
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "${filteredMedicines.size} в списке",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onBackground
+                )
+                Text(
+                    text = "+ Сканировать пачку",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (isDarkTheme) AmberPrimary else MaterialTheme.colorScheme.onBackground,
+                    modifier = Modifier.clickable(onClick = onOpenScanner)
+                )
             }
         }
 
@@ -479,8 +695,8 @@ fun KitScreen(
             item {
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(22.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
+                    shape = RoundedCornerShape(18.dp),
+                    color = MaterialTheme.colorScheme.surface
                 ) {
                     Column(
                         modifier = Modifier.padding(28.dp),
@@ -493,8 +709,8 @@ fun KitScreen(
                         )
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
-                            text = "Попробуй изменить запрос или отсканируй новую упаковку",
-                            style = MaterialTheme.typography.bodyMedium,
+                            text = "Измени фильтр или отсканируй новую упаковку",
+                            style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
@@ -520,20 +736,25 @@ fun MedicineCard(
     onDecrement: () -> Unit,
     onClick: () -> Unit
 ) {
-    val (badgeBg, badgeText) = when (medicine.expiryStatus) {
-        ExpiryStatus.GOOD -> MaterialTheme.colorScheme.primaryContainer to MaterialTheme.colorScheme.onPrimaryContainer
-        ExpiryStatus.EXPIRING_SOON -> if (isDarkTheme) (WarningBgDark to WarningDark) else (WarningBgLight to WarningLight)
-        ExpiryStatus.EXPIRED -> if (isDarkTheme) (ErrorBgDark to ErrorDark) else (ErrorBgLight to ErrorLight)
+    val expiryColor = when (medicine.expiryStatus) {
+        ExpiryStatus.GOOD -> MaterialTheme.colorScheme.onSurfaceVariant
+        ExpiryStatus.EXPIRING_SOON -> if (isDarkTheme) WarningDark else WarningLight
+        ExpiryStatus.EXPIRED -> if (isDarkTheme) ErrorDark else ErrorLight
+    }
+
+    val stockFraction = (medicine.quantity.coerceIn(0, 30) / 30f).coerceIn(0.08f, 1f)
+    val barColor = when (medicine.expiryStatus) {
+        ExpiryStatus.EXPIRED -> if (isDarkTheme) ErrorDark else ErrorLight
+        else -> AmberPrimary
     }
 
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(22.dp))
+            .clip(RoundedCornerShape(18.dp))
             .clickable(onClick = onClick),
-        shape = RoundedCornerShape(22.dp),
-        color = MaterialTheme.colorScheme.surface,
-        tonalElevation = 1.dp
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surface
     ) {
         Row(
             modifier = Modifier
@@ -543,8 +764,8 @@ fun MedicineCard(
         ) {
             Box(
                 modifier = Modifier
-                    .size(56.dp)
-                    .clip(RoundedCornerShape(16.dp))
+                    .size(54.dp)
+                    .clip(RoundedCornerShape(14.dp))
                     .background(MaterialTheme.colorScheme.surfaceVariant),
                 contentAlignment = Alignment.Center
             ) {
@@ -559,8 +780,8 @@ fun MedicineCard(
                     Icon(
                         imageVector = Icons.Rounded.Medication,
                         contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(26.dp)
+                        tint = if (isDarkTheme) AmberPrimary else ObsidianInk,
+                        modifier = Modifier.size(25.dp)
                     )
                 }
             }
@@ -568,59 +789,85 @@ fun MedicineCard(
             Spacer(modifier = Modifier.width(12.dp))
 
             Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = medicine.name,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                if (medicine.dosageNote.isNotBlank()) {
-                    Spacer(modifier = Modifier.height(2.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                     Text(
-                        text = medicine.dosageNote,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        text = medicine.name,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "${medicine.quantity} ${medicine.unit}",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = if (isDarkTheme) AmberPrimary else ObsidianInk
                     )
                 }
-                Spacer(modifier = Modifier.height(6.dp))
-                Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = badgeBg
+
+                Spacer(modifier = Modifier.height(3.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
                         text = medicine.formattedExpiry,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = badgeText
+                        style = MaterialTheme.typography.bodySmall,
+                        color = expiryColor,
+                        fontWeight = FontWeight.Medium
+                    )
+                    Text(
+                        text = medicine.dosageNote.ifBlank { medicine.activeSubstance },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .padding(start = 8.dp)
+                            .widthIn(max = 150.dp)
                     )
                 }
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                LinearProgressIndicator(
+                    progress = stockFraction,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(3.dp)
+                        .clip(CircleShape),
+                    color = barColor,
+                    trackColor = MaterialTheme.colorScheme.surfaceVariant
+                )
             }
 
-            Spacer(modifier = Modifier.width(8.dp))
+            Spacer(modifier = Modifier.width(10.dp))
 
-            Column(horizontalAlignment = Alignment.End) {
-                Text(
-                    text = "${medicine.quantity} ${medicine.unit}",
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                Spacer(modifier = Modifier.height(6.dp))
-                FilledTonalButton(
-                    onClick = onDecrement,
-                    enabled = medicine.quantity > 0,
-                    shape = RoundedCornerShape(12.dp),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
-                    modifier = Modifier.height(32.dp),
-                    colors = ButtonDefaults.filledTonalButtonColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceVariant
+            Surface(
+                onClick = { if (medicine.quantity > 0) onDecrement() },
+                shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant,
+                modifier = Modifier.size(34.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Text(
+                        text = "−1",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = if (medicine.quantity > 0) {
+                            MaterialTheme.colorScheme.onSurface
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
+                        }
                     )
-                ) {
-                    Text("−1", fontWeight = FontWeight.Bold)
                 }
             }
         }
@@ -628,8 +875,32 @@ fun MedicineCard(
 }
 
 @Composable
+private fun KeyValueRow(label: String, value: String, highlight: Boolean = false) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 5.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Text(
+            text = value,
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = if (highlight) AmberPrimary else MaterialTheme.colorScheme.onSurface
+        )
+    }
+}
+
+@Composable
 fun MedicineDetailsSheet(
     medicine: Medicine,
+    isDarkTheme: Boolean,
     onPhotoUpdated: (String) -> Unit,
     onChangeQty: (Int) -> Unit,
     onOpenCourseSetup: () -> Unit,
@@ -655,9 +926,7 @@ fun MedicineDetailsSheet(
     val cameraPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
-        if (granted) {
-            showCameraDialog = true
-        }
+        if (granted) showCameraDialog = true
     }
 
     fun openCameraForPhoto() {
@@ -686,14 +955,14 @@ fun MedicineDetailsSheet(
         modifier = Modifier
             .fillMaxWidth()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp, vertical = 8.dp)
+            .padding(horizontal = 20.dp, vertical = 6.dp)
             .padding(bottom = 28.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(185.dp),
+                .height(195.dp),
             shape = RoundedCornerShape(20.dp),
             color = MaterialTheme.colorScheme.surfaceVariant
         ) {
@@ -711,21 +980,28 @@ fun MedicineDetailsSheet(
                             .padding(10.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        FilledTonalButton(
+                        Surface(
                             onClick = { openCameraForPhoto() },
-                            shape = RoundedCornerShape(12.dp),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                            shape = RoundedCornerShape(10.dp),
+                            color = ObsidianInk.copy(alpha = 0.82f)
                         ) {
-                            Icon(Icons.Rounded.PhotoCamera, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Переснять", style = MaterialTheme.typography.labelMedium)
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(Icons.Rounded.PhotoCamera, null, tint = AmberPrimary, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Переснять", style = MaterialTheme.typography.labelMedium, color = Color.White)
+                            }
                         }
-                        FilledTonalButton(
+                        Surface(
                             onClick = { galleryLauncher.launch("image/*") },
-                            shape = RoundedCornerShape(12.dp),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                            shape = RoundedCornerShape(10.dp),
+                            color = ObsidianInk.copy(alpha = 0.82f)
                         ) {
-                            Icon(Icons.Rounded.PhotoLibrary, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Box(modifier = Modifier.padding(8.dp)) {
+                                Icon(Icons.Rounded.PhotoLibrary, null, tint = AmberPrimary, modifier = Modifier.size(16.dp))
+                            }
                         }
                     }
                 }
@@ -740,7 +1016,7 @@ fun MedicineDetailsSheet(
                     Icon(
                         Icons.Rounded.Medication,
                         contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
+                        tint = if (isDarkTheme) AmberPrimary else ObsidianInk,
                         modifier = Modifier.size(34.dp)
                     )
                     Spacer(modifier = Modifier.height(6.dp))
@@ -751,19 +1027,23 @@ fun MedicineDetailsSheet(
                     )
                     Spacer(modifier = Modifier.height(12.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        FilledTonalButton(
+                        Button(
                             onClick = { openCameraForPhoto() },
-                            shape = RoundedCornerShape(14.dp)
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = AmberPrimary,
+                                contentColor = ObsidianInk
+                            )
                         ) {
-                            Icon(Icons.Rounded.PhotoCamera, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Icon(Icons.Rounded.PhotoCamera, contentDescription = null, modifier = Modifier.size(17.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Сфоткать")
+                            Text("Сфоткать", fontWeight = FontWeight.Bold)
                         }
                         OutlinedButton(
                             onClick = { galleryLauncher.launch("image/*") },
-                            shape = RoundedCornerShape(14.dp)
+                            shape = RoundedCornerShape(12.dp)
                         ) {
-                            Icon(Icons.Rounded.PhotoLibrary, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Icon(Icons.Rounded.PhotoLibrary, contentDescription = null, modifier = Modifier.size(17.dp))
                             Spacer(modifier = Modifier.width(6.dp))
                             Text("Из галереи")
                         }
@@ -772,46 +1052,55 @@ fun MedicineDetailsSheet(
             }
         }
 
+        val exactDateText = medicine.expiryDate.format(DateTimeFormatter.ofPattern("dd.MM.yyyy"))
+        Text(
+            text = "Годен до: $exactDateText (${medicine.formattedExpiry})",
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = if (isDarkTheme) AmberPrimary else WarningLight
+        )
+
         Text(
             text = medicine.name,
             style = MaterialTheme.typography.headlineSmall,
             fontWeight = FontWeight.Bold
         )
 
-        val exactDateText = medicine.expiryDate.format(DateTimeFormatter.ofPattern("dd.MM.yyyy"))
-        Text(
-            text = "Годен до: $exactDateText (${medicine.formattedExpiry})",
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-
-        val showSubstance = medicine.activeSubstance.isNotBlank() &&
-            !medicine.name.contains(medicine.activeSubstance, ignoreCase = true)
-
-        if (showSubstance) {
-            Text(
-                text = "Действующее вещество: ${medicine.activeSubstance}",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(16.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
+        ) {
+            Column(modifier = Modifier.padding(14.dp)) {
+                val showSubstance = medicine.activeSubstance.isNotBlank() &&
+                    !medicine.name.contains(medicine.activeSubstance, ignoreCase = true)
+                if (showSubstance) {
+                    KeyValueRow("Действующее вещество", medicine.activeSubstance)
+                }
+                KeyValueRow("Остаток", "${medicine.quantity} ${medicine.unit}", highlight = isDarkTheme)
+                if (medicine.tags.isNotEmpty()) {
+                    KeyValueRow("Категории", medicine.tags.joinToString(", "))
+                }
+            }
         }
 
         Surface(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(16.dp),
-            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
         ) {
             Column(modifier = Modifier.padding(14.dp)) {
                 Text(
                     text = "Как принимать",
                     style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.primary
+                    color = if (isDarkTheme) AmberPrimary else ObsidianInk
                 )
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
                     text = medicine.dosageNote.ifBlank { "Заметка по дозировке не указана" },
-                    style = MaterialTheme.typography.bodyMedium
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
         }
@@ -821,7 +1110,7 @@ fun MedicineDetailsSheet(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text("Остаток в аптечке", style = MaterialTheme.typography.titleMedium)
+            Text("Изменить остаток", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
             Row(verticalAlignment = Alignment.CenterVertically) {
                 FilledTonalIconButton(onClick = { onChangeQty(-1) }) {
                     Icon(Icons.Rounded.Remove, contentDescription = "Уменьшить")
@@ -842,12 +1131,16 @@ fun MedicineDetailsSheet(
             onClick = onOpenCourseSetup,
             modifier = Modifier
                 .fillMaxWidth()
-                .height(50.dp),
-            shape = RoundedCornerShape(16.dp)
+                .height(52.dp),
+            shape = RoundedCornerShape(14.dp),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = AmberPrimary,
+                contentColor = ObsidianInk
+            )
         ) {
             Icon(Icons.Rounded.Schedule, contentDescription = null)
             Spacer(modifier = Modifier.width(8.dp))
-            Text("Назначить курс приёма", fontWeight = FontWeight.SemiBold)
+            Text("Назначить курс приёма", fontWeight = FontWeight.Bold)
         }
 
         TextButton(
@@ -912,7 +1205,7 @@ fun CourseSetupSheet(
                     timeSlots = timeSlots.mapIndexed { i, old -> if (i == idx) formatted else old }.sorted()
                     editingSlotIndex = null
                 }) {
-                    Text("Готово")
+                    Text("Готово", fontWeight = FontWeight.Bold)
                 }
             },
             dismissButton = {
@@ -933,18 +1226,17 @@ fun CourseSetupSheet(
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         Text(
-            text = "Настройка курса приёма",
+            text = "Настройка курса",
             style = MaterialTheme.typography.headlineSmall,
             fontWeight = FontWeight.Bold
         )
         Text(
             text = medicine.name,
             style = MaterialTheme.typography.titleMedium,
-            color = MaterialTheme.colorScheme.primary,
+            color = AmberPrimary,
             fontWeight = FontWeight.SemiBold
         )
 
-        // 1. Количество приёмов в день
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(
                 text = "Сколько раз в день принимать",
@@ -953,20 +1245,27 @@ fun CourseSetupSheet(
             )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf(1, 2, 3, 4).forEach { count ->
-                    FilterChip(
-                        selected = timesPerDay == count,
+                    val active = timesPerDay == count
+                    Surface(
                         onClick = { updateFrequency(count) },
-                        label = { Text(if (count == 1) "1 раз" else "$count раза") },
-                        shape = RoundedCornerShape(12.dp)
-                    )
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (active) AmberPrimary else MaterialTheme.colorScheme.surfaceVariant
+                    ) {
+                        Text(
+                            text = if (count == 1) "1 раз" else "$count раза",
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                            color = if (active) ObsidianInk else MaterialTheme.colorScheme.onSurface
+                        )
+                    }
                 }
             }
         }
 
-        // 2. Время каждого приёма в рамках дня
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(
-                text = "Время приёма (нажми, чтобы изменить)",
+                text = "Время приёма (нажми для выбора)",
                 style = MaterialTheme.typography.labelLarge,
                 fontWeight = FontWeight.SemiBold
             )
@@ -975,24 +1274,28 @@ fun CourseSetupSheet(
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 timeSlots.forEachIndexed { index, timeStr ->
-                    AssistChip(
+                    Surface(
                         onClick = { editingSlotIndex = index },
-                        label = { Text("Приём ${index + 1}: $timeStr", fontWeight = FontWeight.SemiBold) },
-                        leadingIcon = {
-                            Icon(
-                                Icons.Rounded.AccessTime,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp),
-                                tint = MaterialTheme.colorScheme.primary
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Rounded.AccessTime, null, tint = AmberPrimary, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "Приём ${index + 1}: $timeStr",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold
                             )
-                        },
-                        shape = RoundedCornerShape(12.dp)
-                    )
+                        }
+                    }
                 }
             }
         }
 
-        // 3. Дозировка на один приём
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(
                 text = "Дозировка на один приём",
@@ -1001,12 +1304,20 @@ fun CourseSetupSheet(
             )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf("0.5 ${medicine.unit}", "1 ${medicine.unit}", "2 ${medicine.unit}").forEach { preset ->
-                    FilterChip(
-                        selected = doseText == preset,
+                    val active = doseText == preset
+                    Surface(
                         onClick = { doseText = preset },
-                        label = { Text(preset) },
-                        shape = RoundedCornerShape(12.dp)
-                    )
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (active) AmberPrimary else MaterialTheme.colorScheme.surfaceVariant
+                    ) {
+                        Text(
+                            text = preset,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                            color = if (active) ObsidianInk else MaterialTheme.colorScheme.onSurface
+                        )
+                    }
                 }
             }
             OutlinedTextField(
@@ -1015,11 +1326,10 @@ fun CourseSetupSheet(
                 modifier = Modifier.fillMaxWidth(),
                 label = { Text("Разовая доза") },
                 singleLine = true,
-                shape = RoundedCornerShape(16.dp)
+                shape = RoundedCornerShape(14.dp)
             )
         }
 
-        // 4. Продолжительность курса
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(
                 text = "Продолжительность курса",
@@ -1028,12 +1338,20 @@ fun CourseSetupSheet(
             )
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(listOf(5, 7, 10, 14, 30, 0)) { daysOption ->
-                    FilterChip(
-                        selected = durationDays == daysOption,
+                    val active = durationDays == daysOption
+                    Surface(
                         onClick = { durationDays = daysOption },
-                        label = { Text(if (daysOption == 0) "Постоянно" else "$daysOption дн.") },
-                        shape = RoundedCornerShape(12.dp)
-                    )
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (active) AmberPrimary else MaterialTheme.colorScheme.surfaceVariant
+                    ) {
+                        Text(
+                            text = if (daysOption == 0) "Постоянно" else "$daysOption дн.",
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                            color = if (active) ObsidianInk else MaterialTheme.colorScheme.onSurface
+                        )
+                    }
                 }
             }
             if (durationDays > 0) {
@@ -1043,7 +1361,7 @@ fun CourseSetupSheet(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "Точный срок: $durationDays дн. (до ${LocalDate.now().plusDays(durationDays.toLong() - 1).format(DateTimeFormatter.ofPattern("dd.MM"))})",
+                        text = "До ${LocalDate.now().plusDays(durationDays.toLong() - 1).format(DateTimeFormatter.ofPattern("dd.MM.yyyy"))}",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -1072,7 +1390,7 @@ fun CourseSetupSheet(
             modifier = Modifier.fillMaxWidth(),
             label = { Text("Комментарий к приёму") },
             singleLine = true,
-            shape = RoundedCornerShape(16.dp)
+            shape = RoundedCornerShape(14.dp)
         )
 
         Row(
@@ -1084,7 +1402,7 @@ fun CourseSetupSheet(
                 modifier = Modifier
                     .weight(1f)
                     .height(50.dp),
-                shape = RoundedCornerShape(16.dp)
+                shape = RoundedCornerShape(14.dp)
             ) {
                 Text("Отмена")
             }
@@ -1117,9 +1435,13 @@ fun CourseSetupSheet(
                 modifier = Modifier
                     .weight(1.4f)
                     .height(50.dp),
-                shape = RoundedCornerShape(16.dp)
+                shape = RoundedCornerShape(14.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = AmberPrimary,
+                    contentColor = ObsidianInk
+                )
             ) {
-                Text("Запустить курс", fontWeight = FontWeight.SemiBold)
+                Text("Запустить курс", fontWeight = FontWeight.Bold)
             }
         }
     }
@@ -1131,9 +1453,11 @@ fun IntakeScreen(
     onToggleTaken: (IntakeItem) -> Unit,
     onDeleteIntake: (IntakeItem) -> Unit
 ) {
-    var selectedDayOffset by remember { mutableIntStateOf(0) } // -1 = Вчера, 0 = Сегодня, 1 = Завтра
+    var selectedTabIdx by remember { mutableIntStateOf(1) }
+    val offsetDays = selectedTabIdx - 1
+
     val today = remember { LocalDate.now() }
-    val targetDate = remember(selectedDayOffset) { today.plusDays(selectedDayOffset.toLong()) }
+    val targetDate = remember(offsetDays) { today.plusDays(offsetDays.toLong()) }
     val targetEpochDay = targetDate.toEpochDay()
     val todayEpochDay = today.toEpochDay()
 
@@ -1146,7 +1470,7 @@ fun IntakeScreen(
 
     val completedToday = todayActiveItems.count { it.isTakenOn(todayEpochDay) }
     val totalToday = todayActiveItems.size
-    val progressFraction = if (totalToday > 0) completedToday.toFloat() / totalToday.toFloat() else 0f
+    val progressPercent = if (totalToday > 0) (completedToday * 100) / totalToday else 0
 
     val nextDose = remember(todayActiveItems, todayEpochDay) {
         val nowTime = LocalTime.now().format(DateTimeFormatter.ofPattern("HH:mm"))
@@ -1154,7 +1478,6 @@ fun IntakeScreen(
             ?: todayActiveItems.firstOrNull { !it.isTakenOn(todayEpochDay) }
     }
 
-    // Группировка по активным курсам для блока прогресса
     val activeCourses = remember(todayActiveItems, todayEpochDay) {
         todayActiveItems
             .groupBy { "${it.medicineName}_${it.startEpochDay}_${it.durationDays}" }
@@ -1173,140 +1496,108 @@ fun IntakeScreen(
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 32.dp),
+        contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 16.dp, bottom = 32.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         item {
             Column {
                 Text(
-                    text = "Дашборд приёма",
-                    style = MaterialTheme.typography.headlineSmall,
+                    text = "Приём",
+                    style = MaterialTheme.typography.headlineMedium,
                     fontWeight = FontWeight.Bold
                 )
                 Text(
                     text = targetDate.format(DateTimeFormatter.ofPattern("d MMMM, EEEE", Locale("ru"))),
-                    style = MaterialTheme.typography.bodyMedium,
+                    style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
         }
 
-        // Карточка-дашборд прогресса на сегодня
         item {
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(24.dp),
-                color = MaterialTheme.colorScheme.primaryContainer
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(18.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Box(contentAlignment = Alignment.Center, modifier = Modifier.size(68.dp)) {
-                        CircularProgressIndicator(
-                            progress = { progressFraction },
-                            modifier = Modifier.fillMaxSize(),
-                            strokeWidth = 7.dp,
-                            color = MaterialTheme.colorScheme.primary,
-                            trackColor = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.15f)
-                        )
-                        Text(
-                            text = "${(progressFraction * 100).toInt()}%",
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer
-                        )
-                    }
-
-                    Spacer(modifier = Modifier.width(16.dp))
-
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = if (totalToday == 0) {
-                                "На сегодня приёмов нет"
-                            } else if (completedToday == totalToday) {
-                                "Все приёмы на сегодня выполнены!"
-                            } else {
-                                "Выполнено $completedToday из $totalToday приёмов"
-                            },
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer
-                        )
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(
-                            text = when {
-                                totalToday == 0 -> "Открой любое лекарство в аптечке и назначь курс"
-                                nextDose != null -> "Ближайший: ${nextDose.timeText} • ${nextDose.medicineName} (${nextDose.doseText})"
-                                else -> "Отличная дисциплина, дневной план закрыт"
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
-                        )
-                    }
-                }
-            }
+            AmberHeroProgressCard(
+                eyebrow = "ДАШБОРД ПРИЁМА",
+                title = if (totalToday == 0) {
+                    "Нет приёмов"
+                } else {
+                    "$completedToday из $totalToday выполнено"
+                },
+                subtitle = when {
+                    totalToday == 0 -> "Выбери препарат в аптечке и назначь курс"
+                    nextDose != null -> "Ближайший в ${nextDose.timeText} • ${nextDose.medicineName} (${nextDose.doseText})"
+                    else -> "Все лекарства на сегодня приняты"
+                },
+                percent = progressPercent
+            )
         }
 
-        // Лента активных курсов с прогресс-барами
         if (activeCourses.isNotEmpty()) {
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
                         text = "Активные курсы (${activeCourses.size})",
                         style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        fontWeight = FontWeight.Bold
                     )
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         items(activeCourses) { course ->
+                            val coursePercent = if (course.durationDays > 0) {
+                                ((course.currentDay * 100) / course.durationDays).coerceIn(0, 100)
+                            } else {
+                                100
+                            }
                             Surface(
-                                modifier = Modifier.width(210.dp),
+                                modifier = Modifier.width(235.dp),
                                 shape = RoundedCornerShape(18.dp),
-                                color = MaterialTheme.colorScheme.surface,
-                                tonalElevation = 1.dp
+                                color = MaterialTheme.colorScheme.surface
                             ) {
                                 Column(
                                     modifier = Modifier.padding(14.dp),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    Text(
-                                        text = course.title,
-                                        style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = FontWeight.Bold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Text(
-                                        text = "${course.doseText} • ${course.timesPerDay} р/день",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                    if (course.durationDays > 0) {
-                                        val courseRatio = (course.currentDay.toFloat() / course.durationDays.toFloat()).coerceIn(0f, 1f)
-                                        LinearProgressIndicator(
-                                            progress = { courseRatio },
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .height(6.dp)
-                                                .clip(CircleShape)
-                                        )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
                                         Text(
-                                            text = "День ${course.currentDay} из ${course.durationDays}",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.primary,
-                                            fontWeight = FontWeight.SemiBold
+                                            text = course.title,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f)
                                         )
-                                    } else {
-                                        Text(
-                                            text = "Постоянный приём",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.primary,
-                                            fontWeight = FontWeight.SemiBold
-                                        )
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Box(
+                                            contentAlignment = Alignment.Center,
+                                            modifier = Modifier.size(34.dp)
+                                        ) {
+                                            CircularProgressIndicator(
+                                                progress = coursePercent / 100f,
+                                                modifier = Modifier.fillMaxSize(),
+                                                strokeWidth = 2.5.dp,
+                                                color = AmberPrimary,
+                                                trackColor = MaterialTheme.colorScheme.surfaceVariant
+                                            )
+                                            Text(
+                                                text = if (course.durationDays > 0) "$coursePercent%" else "∞",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontSize = 9.sp,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
                                     }
+                                    Divider(
+                                        thickness = 0.5.dp,
+                                        color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)
+                                    )
+                                    KeyValueRow("Разовая доза", course.doseText)
+                                    KeyValueRow("Режим", "${course.timesPerDay} р/день")
+                                    KeyValueRow(
+                                        "Прогресс",
+                                        if (course.durationDays > 0) "День ${course.currentDay} из ${course.durationDays}" else "Постоянно"
+                                    )
                                 }
                             }
                         }
@@ -1315,26 +1606,20 @@ fun IntakeScreen(
             }
         }
 
-        // Переключатель дней
         item {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf(-1 to "Вчера", 0 to "Сегодня", 1 to "Завтра").forEach { (offset, label) ->
-                    FilterChip(
-                        selected = selectedDayOffset == offset,
-                        onClick = { selectedDayOffset = offset },
-                        label = { Text(label) },
-                        shape = RoundedCornerShape(14.dp)
-                    )
-                }
-            }
+            UnderlineTabRow(
+                tabs = listOf("Вчера", "Сегодня", "Завтра"),
+                selectedIndex = selectedTabIdx,
+                onSelect = { selectedTabIdx = it }
+            )
         }
 
         if (dayActiveItems.isEmpty()) {
             item {
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(22.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
+                    shape = RoundedCornerShape(18.dp),
+                    color = MaterialTheme.colorScheme.surface
                 ) {
                     Column(
                         modifier = Modifier.padding(24.dp),
@@ -1352,36 +1637,32 @@ fun IntakeScreen(
             }
         } else {
             items(dayActiveItems, key = { it.id }) { item ->
-                val isToday = selectedDayOffset == 0
-                val isTaken = if (isToday) item.isTakenOn(todayEpochDay) else (selectedDayOffset < 0)
+                val isToday = offsetDays == 0
+                val isTaken = if (isToday) item.isTakenOn(todayEpochDay) else (offsetDays < 0)
 
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(22.dp),
-                    color = if (isTaken) {
-                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
-                    } else {
-                        MaterialTheme.colorScheme.surface
-                    }
+                    shape = RoundedCornerShape(18.dp),
+                    color = MaterialTheme.colorScheme.surface
                 ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(16.dp),
+                            .padding(14.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "${item.period} • ${item.timeText} • ${item.doseText}",
+                                text = "${item.timeText} • ${item.period} • ${item.doseText}",
                                 style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.primary,
+                                color = AmberPrimary,
                                 fontWeight = FontWeight.Bold
                             )
-                            Spacer(modifier = Modifier.height(4.dp))
+                            Spacer(modifier = Modifier.height(3.dp))
                             Text(
                                 text = item.medicineName,
                                 style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.SemiBold
+                                fontWeight = FontWeight.Bold
                             )
                             Text(
                                 text = item.dosageNote,
@@ -1391,38 +1672,38 @@ fun IntakeScreen(
                         }
 
                         if (isToday) {
-                            FilledTonalButton(
+                            Surface(
                                 onClick = { onToggleTaken(item) },
-                                shape = RoundedCornerShape(14.dp),
-                                colors = ButtonDefaults.filledTonalButtonColors(
-                                    containerColor = if (isTaken) {
-                                        MaterialTheme.colorScheme.primary
-                                    } else {
-                                        MaterialTheme.colorScheme.surfaceVariant
-                                    },
-                                    contentColor = if (isTaken) {
-                                        MaterialTheme.colorScheme.onPrimary
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurface
-                                    }
-                                )
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (isTaken) AmberPrimary else MaterialTheme.colorScheme.surfaceVariant
                             ) {
-                                Icon(
-                                    imageVector = if (isTaken) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(if (isTaken) "Принято" else "Выпить")
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = if (isTaken) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
+                                        contentDescription = null,
+                                        tint = if (isTaken) ObsidianInk else MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = if (isTaken) "Принято" else "Выпить",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (isTaken) ObsidianInk else MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
                             }
                         } else {
                             Surface(
-                                shape = RoundedCornerShape(12.dp),
+                                shape = RoundedCornerShape(10.dp),
                                 color = MaterialTheme.colorScheme.surfaceVariant
                             ) {
                                 Text(
-                                    text = if (selectedDayOffset > 0) "По плану" else "Завершён",
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    text = if (offsetDays > 0) "По плану" else "Завершён",
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
                                     style = MaterialTheme.typography.labelMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -1518,12 +1799,8 @@ fun AddMedicineSheet(
                     }
                     name = data.name
                     nameResolvedFromDb = true
-                    if (data.activeSubstance.isNotBlank()) {
-                        activeSubstance = data.activeSubstance
-                    }
-                    if (data.dosageNote.isNotBlank()) {
-                        dosageNote = data.dosageNote
-                    }
+                    if (data.activeSubstance.isNotBlank()) activeSubstance = data.activeSubstance
+                    if (data.dosageNote.isNotBlank()) dosageNote = data.dosageNote
                     if (data.expiryYear != null && data.expiryMonth != null) {
                         runCatching {
                             YearMonth.of(data.expiryYear, data.expiryMonth).atEndOfMonth()
@@ -1532,15 +1809,10 @@ fun AddMedicineSheet(
                             expiryDetected = true
                         }
                     }
-                    if (data.quantity != null) {
-                        quantityText = data.quantity.toString()
-                    }
-                    if (data.unit.isNotBlank()) {
-                        unit = data.unit
-                    }
-                    if (data.tags.isNotEmpty()) {
-                        selectedTags = data.tags.toSet()
-                    }
+                    if (data.quantity != null) quantityText = data.quantity.toString()
+                    if (data.unit.isNotBlank()) unit = data.unit
+                    if (data.tags.isNotEmpty()) selectedTags = data.tags.toSet()
+
                     aiStatusMessage = if (data.fromCache) {
                         "Найдено в общей базе ✓ (попытка не списана)"
                     } else {
@@ -1623,13 +1895,14 @@ fun AddMedicineSheet(
                 if (isAiAnalyzing) {
                     CircularProgressIndicator(
                         modifier = Modifier.size(18.dp),
-                        strokeWidth = 2.dp
+                        strokeWidth = 2.dp,
+                        color = AmberPrimary
                     )
                 } else {
                     Icon(
                         Icons.Rounded.AutoAwesome,
                         contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
+                        tint = AmberPrimary,
                         modifier = Modifier.size(18.dp)
                     )
                 }
@@ -1677,7 +1950,7 @@ fun AddMedicineSheet(
                 }
             },
             singleLine = true,
-            shape = RoundedCornerShape(16.dp)
+            shape = RoundedCornerShape(14.dp)
         )
 
         OutlinedTextField(
@@ -1686,17 +1959,25 @@ fun AddMedicineSheet(
             modifier = Modifier.fillMaxWidth(),
             label = { Text("Как принимать") },
             placeholder = { Text("Например: По 1 таб. 2 раза в день после еды") },
-            shape = RoundedCornerShape(16.dp)
+            shape = RoundedCornerShape(14.dp)
         )
 
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             items(availableUnits) { itemUnit ->
-                FilterChip(
-                    selected = unit == itemUnit,
+                val active = unit == itemUnit
+                Surface(
                     onClick = { unit = itemUnit },
-                    label = { Text(itemUnit) },
-                    shape = RoundedCornerShape(10.dp)
-                )
+                    shape = RoundedCornerShape(10.dp),
+                    color = if (active) AmberPrimary else MaterialTheme.colorScheme.surfaceVariant
+                ) {
+                    Text(
+                        text = itemUnit,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                        color = if (active) ObsidianInk else MaterialTheme.colorScheme.onSurface
+                    )
+                }
             }
         }
 
@@ -1711,7 +1992,7 @@ fun AddMedicineSheet(
                 modifier = Modifier.weight(0.85f),
                 label = { Text("Остаток ($unit)") },
                 singleLine = true,
-                shape = RoundedCornerShape(16.dp)
+                shape = RoundedCornerShape(14.dp)
             )
             Column(modifier = Modifier.weight(1.15f)) {
                 OutlinedTextField(
@@ -1736,17 +2017,13 @@ fun AddMedicineSheet(
                             Icon(Icons.Rounded.Add, contentDescription = "Плюс 1 месяц")
                         }
                     },
-                    shape = RoundedCornerShape(16.dp)
+                    shape = RoundedCornerShape(14.dp)
                 )
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
                     text = if (expiryDetected) "✓ Срок подтверждён" else "Проверь дату на торце пачки",
                     style = MaterialTheme.typography.labelSmall,
-                    color = if (expiryDetected) {
-                        MaterialTheme.colorScheme.primary
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    },
+                    color = if (expiryDetected) AmberPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(start = 6.dp)
                 )
             }
@@ -1754,18 +2031,25 @@ fun AddMedicineSheet(
 
         FlowRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp)
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             availableTags.forEach { tag ->
                 val active = tag in selectedTags
-                FilterChip(
-                    selected = active,
+                Surface(
                     onClick = {
                         selectedTags = if (active) selectedTags - tag else selectedTags + tag
                     },
-                    label = { Text(tag) },
-                    shape = RoundedCornerShape(12.dp)
-                )
+                    shape = RoundedCornerShape(10.dp),
+                    color = if (active) AmberPrimary else MaterialTheme.colorScheme.surfaceVariant
+                ) {
+                    Text(
+                        text = tag,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                        color = if (active) ObsidianInk else MaterialTheme.colorScheme.onSurface
+                    )
+                }
             }
         }
 
@@ -1792,9 +2076,13 @@ fun AddMedicineSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(52.dp),
-            shape = RoundedCornerShape(16.dp)
+            shape = RoundedCornerShape(14.dp),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = AmberPrimary,
+                contentColor = ObsidianInk
+            )
         ) {
-            Text("Сохранить в аптечку", fontWeight = FontWeight.SemiBold)
+            Text("Сохранить в аптечку", fontWeight = FontWeight.Bold)
         }
     }
 }
@@ -1818,7 +2106,7 @@ fun ProAndSettingsScreen(
             title = { Text("Аптечка PRO") },
             text = {
                 Text(
-                    "Оплата через RuStore Pay подключается на финальном этапе публикации. " +
+                    "Оплата через RuStore Pay подключается при финальной публикации. " +
                         "Для проверки безлимитного режима нажми «Активировать демо-PRO»."
                 )
             },
@@ -1827,7 +2115,7 @@ fun ProAndSettingsScreen(
                     onTogglePro()
                     showPaywallNotice = false
                 }) {
-                    Text("Активировать демо-PRO")
+                    Text("Активировать демо-PRO", fontWeight = FontWeight.Bold)
                 }
             },
             dismissButton = {
@@ -1840,13 +2128,13 @@ fun ProAndSettingsScreen(
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
+        contentPadding = PaddingValues(18.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         item {
             Text(
-                text = "Семья и PRO",
-                style = MaterialTheme.typography.headlineSmall,
+                text = "Профиль и PRO",
+                style = MaterialTheme.typography.headlineMedium,
                 fontWeight = FontWeight.Bold
             )
         }
@@ -1854,8 +2142,8 @@ fun ProAndSettingsScreen(
         item {
             Surface(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(24.dp),
-                color = MaterialTheme.colorScheme.primaryContainer
+                shape = RoundedCornerShape(22.dp),
+                color = AmberPrimary
             ) {
                 Column(
                     modifier = Modifier.padding(20.dp),
@@ -1864,8 +2152,8 @@ fun ProAndSettingsScreen(
                     Text(
                         text = if (isPro) "Аптечка PRO активна ✓" else "Аптечка PRO навсегда",
                         style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = ObsidianInk,
                         modifier = Modifier.combinedClickable(
                             onClick = {},
                             onLongClick = onTogglePro
@@ -1877,14 +2165,14 @@ fun ProAndSettingsScreen(
                             "• Неограниченное число аптечек (Дом, Дача, Машина)\n" +
                             "• Авто-список покупок и поиск аналогов по составу",
                         style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                        color = ObsidianInk.copy(alpha = 0.85f)
                     )
                     if (!isPro) {
                         Text(
                             text = "Бесплатных ИИ-сканов осталось: $freeScansLeft из $FREE_AI_SCANS_LIMIT",
                             style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                            fontWeight = FontWeight.Bold,
+                            color = ObsidianInk
                         )
                     }
                     Button(
@@ -1893,7 +2181,13 @@ fun ProAndSettingsScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(48.dp),
-                        shape = RoundedCornerShape(16.dp)
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = ObsidianInk,
+                            contentColor = AmberPrimary,
+                            disabledContainerColor = ObsidianInk.copy(alpha = 0.85f),
+                            disabledContentColor = AmberPrimary
+                        )
                     ) {
                         Text(
                             text = if (isPro) "Все PRO-функции открыты" else "Открыть PRO навсегда — 349 ₽",
@@ -1907,7 +2201,48 @@ fun ProAndSettingsScreen(
         item {
             Surface(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(22.dp),
+                shape = RoundedCornerShape(18.dp),
+                color = MaterialTheme.colorScheme.surface
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text("Оформление", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        ThemeOptionPill(
+                            label = "Тёмная",
+                            icon = Icons.Rounded.DarkMode,
+                            selected = themeMode == "dark",
+                            onClick = { onThemeModeChange("dark") },
+                            modifier = Modifier.weight(1f)
+                        )
+                        ThemeOptionPill(
+                            label = "Светлая",
+                            icon = Icons.Rounded.LightMode,
+                            selected = themeMode == "light",
+                            onClick = { onThemeModeChange("light") },
+                            modifier = Modifier.weight(1f)
+                        )
+                        ThemeOptionPill(
+                            label = "Система",
+                            icon = Icons.Rounded.SettingsBrightness,
+                            selected = themeMode == "system",
+                            onClick = { onThemeModeChange("system") },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            }
+        }
+
+        item {
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(18.dp),
                 color = MaterialTheme.colorScheme.surface
             ) {
                 Row(
@@ -1916,12 +2251,12 @@ fun ProAndSettingsScreen(
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(46.dp)
-                            .clip(CircleShape)
+                            .size(44.dp)
+                            .clip(RoundedCornerShape(12.dp))
                             .background(MaterialTheme.colorScheme.surfaceVariant),
                         contentAlignment = Alignment.Center
                     ) {
-                        Icon(Icons.Rounded.NotificationsActive, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        Icon(Icons.Rounded.NotificationsActive, contentDescription = null, tint = AmberPrimary)
                     }
                     Spacer(modifier = Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {
@@ -1943,7 +2278,7 @@ fun ProAndSettingsScreen(
         item {
             Surface(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(22.dp),
+                shape = RoundedCornerShape(18.dp),
                 color = MaterialTheme.colorScheme.surface
             ) {
                 Row(
@@ -1952,12 +2287,12 @@ fun ProAndSettingsScreen(
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(46.dp)
-                            .clip(CircleShape)
+                            .size(44.dp)
+                            .clip(RoundedCornerShape(12.dp))
                             .background(MaterialTheme.colorScheme.surfaceVariant),
                         contentAlignment = Alignment.Center
                     ) {
-                        Icon(Icons.Rounded.Group, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        Icon(Icons.Rounded.Group, contentDescription = null, tint = AmberPrimary)
                     }
                     Spacer(modifier = Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {
@@ -1975,48 +2310,22 @@ fun ProAndSettingsScreen(
         item {
             Surface(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(22.dp),
-                color = MaterialTheme.colorScheme.surface
-            ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Text("Оформление", fontWeight = FontWeight.SemiBold)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(
-                            selected = themeMode == "system",
-                            onClick = { onThemeModeChange("system") },
-                            label = { Text("Система") }
-                        )
-                        FilterChip(
-                            selected = themeMode == "light",
-                            onClick = { onThemeModeChange("light") },
-                            label = { Text("Светлая") },
-                            leadingIcon = { Icon(Icons.Rounded.LightMode, null, Modifier.size(16.dp)) }
-                        )
-                        FilterChip(
-                            selected = themeMode == "dark",
-                            onClick = { onThemeModeChange("dark") },
-                            label = { Text("Тёмная") },
-                            leadingIcon = { Icon(Icons.Rounded.DarkMode, null, Modifier.size(16.dp)) }
-                        )
-                    }
-                }
-            }
-        }
-
-        item {
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(22.dp),
+                shape = RoundedCornerShape(18.dp),
                 color = MaterialTheme.colorScheme.surface
             ) {
                 Row(
                     modifier = Modifier.padding(16.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(Icons.Rounded.Favorite, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                    Box(
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(MaterialTheme.colorScheme.surfaceVariant),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.Rounded.Favorite, contentDescription = null, tint = AmberPrimary)
+                    }
                     Spacer(modifier = Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text("Угостить автора кофе", fontWeight = FontWeight.SemiBold)
@@ -2033,6 +2342,42 @@ fun ProAndSettingsScreen(
 }
 
 @Composable
+private fun ThemeOptionPill(
+    label: String,
+    icon: ImageVector,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        onClick = onClick,
+        modifier = modifier,
+        shape = RoundedCornerShape(12.dp),
+        color = if (selected) AmberPrimary else MaterialTheme.colorScheme.surfaceVariant
+    ) {
+        Row(
+            modifier = Modifier.padding(vertical = 11.dp, horizontal = 8.dp),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = if (selected) ObsidianInk else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(16.dp)
+            )
+            Spacer(modifier = Modifier.width(5.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                color = if (selected) ObsidianInk else MaterialTheme.colorScheme.onSurface
+            )
+        }
+    }
+}
+
+@Composable
 private fun QuickPhotoCaptureDialog(
     onDismiss: () -> Unit,
     onCaptured: (String) -> Unit
@@ -2043,7 +2388,7 @@ private fun QuickPhotoCaptureDialog(
 
     Dialog(onDismissRequest = onDismiss) {
         Surface(
-            shape = RoundedCornerShape(24.dp),
+            shape = RoundedCornerShape(22.dp),
             color = MaterialTheme.colorScheme.surface,
             modifier = Modifier.fillMaxWidth()
         ) {
@@ -2061,7 +2406,7 @@ private fun QuickPhotoCaptureDialog(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(280.dp)
-                        .clip(RoundedCornerShape(18.dp))
+                        .clip(RoundedCornerShape(16.dp))
                 ) {
                     AndroidView(
                         factory = { ctx ->
@@ -2098,7 +2443,7 @@ private fun QuickPhotoCaptureDialog(
                     OutlinedButton(
                         onClick = onDismiss,
                         modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(14.dp)
+                        shape = RoundedCornerShape(12.dp)
                     ) {
                         Text("Отмена")
                     }
@@ -2113,11 +2458,15 @@ private fun QuickPhotoCaptureDialog(
                             )
                         },
                         modifier = Modifier.weight(1.3f),
-                        shape = RoundedCornerShape(14.dp)
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = AmberPrimary,
+                            contentColor = ObsidianInk
+                        )
                     ) {
                         Icon(Icons.Rounded.PhotoCamera, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Снять фото")
+                        Text("Снять фото", fontWeight = FontWeight.Bold)
                     }
                 }
             }
