@@ -32,7 +32,7 @@ sealed class GigaChatResult {
 object GigaChatVisionService {
 
     // ВСТАВЬ СЮДА СВОЮ ПУБЛИЧНУЮ ССЫЛКУ ИЗ YANDEX CLOUD:
-    private const val YANDEX_FUNCTION_URL = "https://functions.yandexcloud.net/ВСТАВЬ_СВОЙ_ID"
+    private const val YANDEX_FUNCTION_URL = "https://functions.yandexcloud.net/d4e59vkg3bq6g9s43h5a"
 
     suspend fun analyzeMedicinePhoto(photoPath: String): GigaChatResult = withContext(Dispatchers.IO) {
         if (YANDEX_FUNCTION_URL.contains("ВСТАВЬ_СВОЙ_ID")) {
