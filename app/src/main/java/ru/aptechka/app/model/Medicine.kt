@@ -24,7 +24,8 @@ data class Medicine(
     val expiryEpochDay: Long,
     val tagsCsv: String = "",
     val photoPath: String? = null,
-    val barcode: String = ""
+    val barcode: String = "",
+    val kitName: String = "Дом"
 ) {
     val tags: List<String>
         get() = tagsCsv.split(",").map { it.trim() }.filter { it.isNotEmpty() }
@@ -66,7 +67,8 @@ fun sampleMedicines(): List<Medicine> {
             quantity = 12,
             unit = "капс.",
             expiryEpochDay = now.plusMonths(14).toEpochDay(),
-            tagsCsv = "Боль, Температура"
+            tagsCsv = "Боль, Температура",
+            kitName = "Дом"
         ),
         Medicine(
             name = "Витамин D3 2000 МЕ",
@@ -75,7 +77,8 @@ fun sampleMedicines(): List<Medicine> {
             quantity = 45,
             unit = "капс.",
             expiryEpochDay = now.plusDays(20).toEpochDay(),
-            tagsCsv = "Простуда"
+            tagsCsv = "Простуда",
+            kitName = "Дом"
         ),
         Medicine(
             name = "Смекта апельсин",
@@ -84,7 +87,8 @@ fun sampleMedicines(): List<Medicine> {
             quantity = 6,
             unit = "пак.",
             expiryEpochDay = now.minusDays(5).toEpochDay(),
-            tagsCsv = "ЖКТ"
+            tagsCsv = "ЖКТ",
+            kitName = "Дом"
         )
     )
 }
