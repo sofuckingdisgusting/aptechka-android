@@ -2,6 +2,7 @@ package ru.aptechka.app.model
 
 import androidx.room.Entity
 import androidx.room.PrimaryKey
+import java.io.File
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.time.temporal.ChronoUnit
@@ -14,8 +15,7 @@ enum class ExpiryStatus {
 
 @Entity(tableName = "medicines")
 data class Medicine(
-    @PrimaryKey(autoGenerate = true)
-    val id: Long = 0,
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val name: String,
     val activeSubstance: String = "",
     val dosageNote: String = "",
@@ -26,87 +26,65 @@ data class Medicine(
     val photoPath: String? = null,
     val barcode: String = ""
 ) {
+    val tags: List<String>
+        get() = tagsCsv.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+
+    val hasPhoto: Boolean
+        get() = !photoPath.isNullOrBlank() && File(photoPath).exists()
+
     val expiryDate: LocalDate
         get() = LocalDate.ofEpochDay(expiryEpochDay)
 
-    val tags: List<String>
-        get() = tagsCsv.split(",")
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
-
-    val hasPhoto: Boolean
-        get() = !photoPath.isNullOrBlank()
-
-    val daysLeft: Long
-        get() = ChronoUnit.DAYS.between(LocalDate.now(), expiryDate)
-
     val expiryStatus: ExpiryStatus
-        get() = when {
-            daysLeft < 0 -> ExpiryStatus.EXPIRED
-            daysLeft <= 30 -> ExpiryStatus.EXPIRING_SOON
-            else -> ExpiryStatus.GOOD
+        get() {
+            val daysLeft = ChronoUnit.DAYS.between(LocalDate.now(), expiryDate)
+            return when {
+                daysLeft < 0 -> ExpiryStatus.EXPIRED
+                daysLeft <= 30 -> ExpiryStatus.EXPIRING_SOON
+                else -> ExpiryStatus.GOOD
+            }
         }
 
     val formattedExpiry: String
-        get() = when (expiryStatus) {
-            ExpiryStatus.EXPIRED -> "Просрочено"
-            ExpiryStatus.EXPIRING_SOON -> if (daysLeft == 0L) "Истекает сегодня" else "Осталось $daysLeft дн."
-            ExpiryStatus.GOOD -> "До " + expiryDate.format(DateTimeFormatter.ofPattern("MM.yyyy"))
+        get() {
+            val dateStr = expiryDate.format(DateTimeFormatter.ofPattern("MM.yyyy"))
+            return when (expiryStatus) {
+                ExpiryStatus.EXPIRED -> "Просрочено ($dateStr)"
+                ExpiryStatus.EXPIRING_SOON -> "Истекает $dateStr"
+                ExpiryStatus.GOOD -> "До $dateStr"
+            }
         }
 }
 
-@Entity(tableName = "intake_items")
-data class IntakeItem(
-    @PrimaryKey(autoGenerate = true)
-    val id: Long = 0,
-    val medicineId: Long?,
-    val medicineName: String,
-    val dosageNote: String,
-    val period: String,
-    val timeText: String,
-    val taken: Boolean = false
-)
-
 fun sampleMedicines(): List<Medicine> {
-    val today = LocalDate.now()
+    val now = LocalDate.now()
     return listOf(
         Medicine(
             name = "Нурофен Экспресс 400 мг",
             activeSubstance = "Ибупрофен",
-            dosageNote = "1 капсула после еды при боли или температуре",
+            dosageNote = "По 1 капс. после еды при боли или температуре",
             quantity = 12,
             unit = "капс.",
-            expiryEpochDay = today.plusMonths(14).toEpochDay(),
+            expiryEpochDay = now.plusMonths(14).toEpochDay(),
             tagsCsv = "Боль, Температура"
         ),
         Medicine(
-            name = "Полисорб МП",
-            activeSubstance = "Кремния диоксид коллоидный",
-            dosageNote = "1 ст. ложка с горкой на полстакана воды",
-            quantity = 1,
-            unit = "банка",
-            expiryEpochDay = today.plusDays(14).toEpochDay(),
-            tagsCsv = "ЖКТ, Аллергия"
+            name = "Витамин D3 2000 МЕ",
+            activeSubstance = "Колекальциферол",
+            dosageNote = "По 1 капс. утром во время завтрака",
+            quantity = 45,
+            unit = "капс.",
+            expiryEpochDay = now.plusDays(20).toEpochDay(),
+            tagsCsv = "Простуда"
         ),
         Medicine(
-            name = "Стрепсилс Интенсив",
-            activeSubstance = "Флурбипрофен",
-            dosageNote = "Рассасывать по 1 таб. каждые 3–6 часов",
-            quantity = 8,
-            unit = "таб.",
-            expiryEpochDay = today.plusMonths(8).toEpochDay(),
-            tagsCsv = "Простуда"
+            name = "Смекта апельсин",
+            activeSubstance = "Смектит диоктаэдрический",
+            dosageNote = "1 пакетик растворить в половине стакана воды",
+            quantity = 6,
+            unit = "пак.",
+            expiryEpochDay = now.minusDays(5).toEpochDay(),
+            tagsCsv = "ЖКТ"
         )
     )
 }
-
-fun sampleIntakeItems(): List<IntakeItem> = listOf(
-    IntakeItem(
-        medicineId = null,
-        medicineName = "Нурофен Экспресс 400 мг",
-        dosageNote = "1 капсула после завтрака",
-        period = "Утро",
-        timeText = "09:00",
-        taken = false
-    )
-)
