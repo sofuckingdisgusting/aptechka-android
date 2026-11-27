@@ -3492,13 +3492,27 @@ private fun ThemeOptionPill(
 }
 
 @Composable
+private tailrec fun Context.findLifecycleOwner(): LifecycleOwner? = when (this) {
+    is LifecycleOwner -> this
+    is android.content.ContextWrapper -> baseContext.findLifecycleOwner()
+    else -> null
+}
+
+@Composable
 private fun QuickPhotoCaptureDialog(
     onDismiss: () -> Unit,
     onCaptured: (String) -> Unit
 ) {
     val context = LocalContext.current
-    val lifecycleOwner = context as? LifecycleOwner
+    val lifecycleOwner = remember(context) { context.findLifecycleOwner() }
     var imageCapture by remember { mutableStateOf<ImageCapture?>(null) }
+    var cameraProviderRef by remember { mutableStateOf<ProcessCameraProvider?>(null) }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            runCatching { cameraProviderRef?.unbindAll() }
+        }
+    }
 
     Dialog(onDismissRequest = onDismiss) {
         Surface(
@@ -3521,23 +3535,31 @@ private fun QuickPhotoCaptureDialog(
                         .fillMaxWidth()
                         .height(280.dp)
                         .clip(RoundedCornerShape(16.dp))
+                        .background(ObsidianInk)
                 ) {
                     AndroidView(
                         factory = { ctx ->
-                            val previewView = PreviewView(ctx)
+                            val previewView = PreviewView(ctx).apply {
+                                implementationMode = PreviewView.ImplementationMode.COMPATIBLE
+                                scaleType = PreviewView.ScaleType.FILL_CENTER
+                            }
                             val future = ProcessCameraProvider.getInstance(ctx)
                             future.addListener({
                                 val provider = future.get()
+                                cameraProviderRef = provider
                                 val preview = Preview.Builder().build().also {
                                     it.setSurfaceProvider(previewView.surfaceProvider)
                                 }
-                                val capture = ImageCapture.Builder().build()
+                                val capture = ImageCapture.Builder()
+                                    .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
+                                    .build()
                                 imageCapture = capture
-                                runCatching {
-                                    provider.unbindAll()
-                                    if (lifecycleOwner != null) {
+                                val owner = lifecycleOwner ?: ctx.findLifecycleOwner()
+                                if (owner != null) {
+                                    runCatching {
+                                        provider.unbindAll()
                                         provider.bindToLifecycle(
-                                            lifecycleOwner,
+                                            owner,
                                             CameraSelector.DEFAULT_BACK_CAMERA,
                                             preview,
                                             capture
