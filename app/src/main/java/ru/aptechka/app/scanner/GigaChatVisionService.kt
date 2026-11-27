@@ -7,6 +7,7 @@ import android.media.ExifInterface
 import android.util.Base64
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -36,6 +37,26 @@ data class AnalogsResponse(
     val analogs: List<AnalogSuggestion>
 )
 
+data class CompatibilityWarning(
+    val severity: String,
+    val title: String,
+    val detail: String
+)
+
+data class CompatibilityReport(
+    val summary: String,
+    val warnings: List<CompatibilityWarning>
+)
+
+data class PrescribedCourseDraft(
+    val medicineName: String,
+    val doseText: String,
+    val timesPerDay: Int,
+    val times: List<String>,
+    val durationDays: Int,
+    val note: String
+)
+
 sealed class GigaChatResult {
     data class Success(val data: AiMedicineData) : GigaChatResult()
     data class Error(val message: String) : GigaChatResult()
@@ -46,10 +67,137 @@ sealed class AnalogsResult {
     data class Error(val message: String) : AnalogsResult()
 }
 
+sealed class CompatibilityResult {
+    data class Success(val report: CompatibilityReport) : CompatibilityResult()
+    data class Error(val message: String) : CompatibilityResult()
+}
+
+sealed class PrescriptionScanResult {
+    data class Success(val items: List<PrescribedCourseDraft>) : PrescriptionScanResult()
+    data class Error(val message: String) : PrescriptionScanResult()
+}
+
 object GigaChatVisionService {
 
     // ВСТАВЬ СЮДА СВОЙ URL ИЗ SUPABASE (https://<твой-проект>.supabase.co/functions/v1/gigachat-scanner):
     private const val SUPABASE_FUNCTION_URL = "https://zwaidooiqtjlccegcukd.supabase.co/functions/v1/gigachat-scanne"
+
+    suspend fun checkCompatibility(
+        courses: List<Triple<String, String, Int>> // name, doseText, timesPerDay
+    ): CompatibilityResult = withContext(Dispatchers.IO) {
+        if (SUPABASE_FUNCTION_URL.contains("ВСТАВЬ_СВОЙ_ПРОЕКТ")) {
+            return@withContext CompatibilityResult.Error("Не указан URL функции Supabase")
+        }
+        try {
+            val arr = JSONArray()
+            courses.forEach { (medName, dose, count) ->
+                arr.put(
+                    JSONObject().apply {
+                        put("name", medName)
+                        put("dose", dose)
+                        put("timesPerDay", count)
+                    }
+                )
+            }
+            val payload = JSONObject().apply {
+                put("mode", "compatibility")
+                put("courses", arr)
+            }.toString()
+
+            val body = postJson(payload, timeoutMs = 25_000)
+            val json = extractJsonObject(body) ?: return@withContext CompatibilityResult.Error("Некорректный ответ сервера")
+            val err = json.optString("error")
+            if (err.isNotBlank()) return@withContext CompatibilityResult.Error(err)
+
+            val warnArr = json.optJSONArray("warnings")
+            val warnings = buildList {
+                if (warnArr != null) {
+                    for (i in 0 until warnArr.length()) {
+                        val w = warnArr.optJSONObject(i) ?: continue
+                        add(
+                            CompatibilityWarning(
+                                severity = w.optString("severity", "info"),
+                                title = w.optString("title").trim(),
+                                detail = w.optString("detail").trim()
+                            )
+                        )
+                    }
+                }
+            }
+            CompatibilityResult.Success(
+                CompatibilityReport(
+                    summary = json.optString("summary", "Проверка завершена").trim(),
+                    warnings = warnings
+                )
+            )
+        } catch (e: Exception) {
+            CompatibilityResult.Error("Ошибка сети: ${e.localizedMessage ?: "нет соединения"}")
+        }
+    }
+
+    suspend fun scanPrescriptionPhoto(photoPath: String): PrescriptionScanResult = withContext(Dispatchers.IO) {
+        if (SUPABASE_FUNCTION_URL.contains("ВСТАВЬ_СВОЙ_ПРОЕКТ")) {
+            return@withContext PrescriptionScanResult.Error("Не указан URL функции Supabase")
+        }
+        try {
+            val jpegBytes = prepareCompressedJpeg(photoPath)
+                ?: return@withContext PrescriptionScanResult.Error("Не удалось обработать фото рецепта")
+            val base64 = Base64.encodeToString(jpegBytes, Base64.NO_WRAP)
+
+            val payload = JSONObject().apply {
+                put("mode", "prescription")
+                put("imageBase64", base64)
+            }.toString()
+
+            val body = postJson(payload, timeoutMs = 35_000)
+            val json = extractJsonObject(body) ?: return@withContext PrescriptionScanResult.Error("Не удалось разобрать ответ ИИ")
+            val err = json.optString("error")
+            if (err.isNotBlank()) return@withContext PrescriptionScanResult.Error(err)
+
+            val arr = json.optJSONArray("prescriptions")
+            val drafts = buildList {
+                if (arr != null) {
+                    for (i in 0 until arr.length()) {
+                        val obj = arr.optJSONObject(i) ?: continue
+                        val medName = obj.optString("medicineName").trim()
+                        if (medName.isBlank()) continue
+                        val count = obj.optInt("timesPerDay", 1).coerceIn(1, 4)
+                        val timesArr = obj.optJSONArray("times")
+                        val times = buildList {
+                            if (timesArr != null) {
+                                for (tIdx in 0 until timesArr.length()) {
+                                    val tStr = timesArr.optString(tIdx).trim()
+                                    if (tStr.isNotBlank()) add(tStr)
+                                }
+                            }
+                            while (size < count) {
+                                add(listOf("09:00", "14:00", "20:00", "22:00")[size])
+                            }
+                        }.take(count)
+
+                        add(
+                            PrescribedCourseDraft(
+                                medicineName = medName,
+                                doseText = obj.optString("doseText", "1 таб.").trim().ifBlank { "1 таб." },
+                                timesPerDay = count,
+                                times = times,
+                                durationDays = obj.optInt("durationDays", 7).coerceIn(1, 180),
+                                note = obj.optString("note", "По назначению").trim()
+                            )
+                        )
+                    }
+                }
+            }
+
+            if (drafts.isEmpty()) {
+                PrescriptionScanResult.Error("Назначения на фото не распознаны")
+            } else {
+                PrescriptionScanResult.Success(drafts)
+            }
+        } catch (e: Exception) {
+            PrescriptionScanResult.Error("Ошибка сети: ${e.localizedMessage ?: "нет соединения"}")
+        }
+    }
 
     suspend fun findAnalogs(
         medicineName: String,
@@ -66,60 +214,37 @@ object GigaChatVisionService {
                 put("activeSubstance", activeSubstance)
             }.toString()
 
-            val conn = (URL(SUPABASE_FUNCTION_URL).openConnection() as HttpURLConnection).apply {
-                requestMethod = "POST"
-                doOutput = true
-                connectTimeout = 15_000
-                readTimeout = 25_000
-                setRequestProperty("Content-Type", "application/json; charset=utf-8")
-                setRequestProperty("Accept", "application/json")
+            val body = postJson(requestPayload, timeoutMs = 25_000)
+            val json = extractJsonObject(body) ?: return@withContext AnalogsResult.Error("Не удалось разобрать ответ сервера")
+            val errorMsg = json.optString("error")
+            if (errorMsg.isNotBlank()) {
+                return@withContext AnalogsResult.Error(errorMsg)
             }
 
-            try {
-                conn.outputStream.use { it.write(requestPayload.toByteArray(Charsets.UTF_8)) }
-                val code = conn.responseCode
-                val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-                val body = stream?.bufferedReader()?.use { it.readText() } ?: ""
-
-                val start = body.indexOf('{')
-                val end = body.lastIndexOf('}')
-                if (start == -1 || end <= start) {
-                    return@withContext AnalogsResult.Error("Не удалось разобрать ответ сервера")
-                }
-
-                val json = JSONObject(body.substring(start, end + 1))
-                val errorMsg = json.optString("error")
-                if (errorMsg.isNotBlank()) {
-                    return@withContext AnalogsResult.Error(errorMsg)
-                }
-
-                val resolvedSubstance = json.optString("activeSubstance").ifBlank { activeSubstance }
-                val arr = json.optJSONArray("analogs")
-                val list = buildList {
-                    if (arr != null) {
-                        for (i in 0 until arr.length()) {
-                            val item = arr.optJSONObject(i) ?: continue
-                            val itemName = item.optString("name").trim()
-                            if (itemName.isNotBlank()) {
-                                add(
-                                    AnalogSuggestion(
-                                        name = itemName,
-                                        type = item.optString("type").ifBlank { "Аналог" },
-                                        note = item.optString("note").trim()
-                                    )
+            val resolvedSubstance = json.optString("activeSubstance").ifBlank { activeSubstance }
+            val arr = json.optJSONArray("analogs")
+            val list = buildList {
+                if (arr != null) {
+                    for (i in 0 until arr.length()) {
+                        val item = arr.optJSONObject(i) ?: continue
+                        val itemName = item.optString("name").trim()
+                        if (itemName.isNotBlank()) {
+                            add(
+                                AnalogSuggestion(
+                                    name = itemName,
+                                    type = item.optString("type").ifBlank { "Полный аналог" },
+                                    note = item.optString("note").trim()
                                 )
-                            }
+                            )
                         }
                     }
                 }
+            }
 
-                if (list.isEmpty()) {
-                    AnalogsResult.Error("Аналоги не найдены")
-                } else {
-                    AnalogsResult.Success(AnalogsResponse(resolvedSubstance, list))
-                }
-            } finally {
-                conn.disconnect()
+            if (list.isEmpty()) {
+                AnalogsResult.Error("Аналоги не найдены")
+            } else {
+                AnalogsResult.Success(AnalogsResponse(resolvedSubstance, list))
             }
         } catch (e: Exception) {
             AnalogsResult.Error("Ошибка сети: ${e.localizedMessage ?: "нет соединения"}")
@@ -148,45 +273,49 @@ object GigaChatVisionService {
                 if (skipCache) put("skipCache", true)
             }.toString()
 
-            val conn = (URL(SUPABASE_FUNCTION_URL).openConnection() as HttpURLConnection).apply {
-                requestMethod = "POST"
-                doOutput = true
-                connectTimeout = 15_000
-                readTimeout = 35_000
-                setRequestProperty("Content-Type", "application/json; charset=utf-8")
-                setRequestProperty("Accept", "application/json")
-                setRequestProperty("X-App-Client", "ru.aptechka.android")
+            val responseBody = postJson(requestPayload, timeoutMs = 35_000)
+            if (responseBody.isBlank()) {
+                return@withContext GigaChatResult.Error("Пустой ответ от сервера")
             }
 
-            try {
-                conn.outputStream.use { it.write(requestPayload.toByteArray(Charsets.UTF_8)) }
-
-                val code = conn.responseCode
-                val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-                val responseBody = stream?.bufferedReader()?.use { it.readText() } ?: ""
-
-                if (responseBody.isBlank()) {
-                    return@withContext GigaChatResult.Error("Пустой ответ от сервера (код $code)")
-                }
-
-                parseAiJson(responseBody)
-            } finally {
-                conn.disconnect()
-            }
+            parseAiJson(responseBody)
         } catch (e: Exception) {
             GigaChatResult.Error("Ошибка сети: ${e.localizedMessage ?: "нет соединения"}")
         }
     }
 
-    private fun parseAiJson(rawContent: String): GigaChatResult {
-        val start = rawContent.indexOf('{')
-        val end = rawContent.lastIndexOf('}')
-        if (start == -1 || end <= start) {
-            return GigaChatResult.Error("Не удалось разобрать ответ сервера")
+    private fun postJson(payload: String, timeoutMs: Int): String {
+        val conn = (URL(SUPABASE_FUNCTION_URL).openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            doOutput = true
+            connectTimeout = 15_000
+            readTimeout = timeoutMs
+            setRequestProperty("Content-Type", "application/json; charset=utf-8")
+            setRequestProperty("Accept", "application/json")
+            setRequestProperty("X-App-Client", "ru.aptechka.android")
         }
+        return try {
+            conn.outputStream.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            stream?.bufferedReader()?.use { it.readText() } ?: ""
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun extractJsonObject(raw: String): JSONObject? {
+        val start = raw.indexOf('{')
+        val end = raw.lastIndexOf('}')
+        if (start == -1 || end <= start) return null
+        return runCatching { JSONObject(raw.substring(start, end + 1)) }.getOrNull()
+    }
+
+    private fun parseAiJson(rawContent: String): GigaChatResult {
+        val json = extractJsonObject(rawContent)
+            ?: return GigaChatResult.Error("Не удалось разобрать ответ сервера")
 
         return runCatching {
-            val json = JSONObject(rawContent.substring(start, end + 1))
             val errorMsg = json.optString("error")
             if (errorMsg.isNotBlank()) {
                 return@runCatching GigaChatResult.Error(errorMsg)
