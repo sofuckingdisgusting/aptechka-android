@@ -70,6 +70,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import ru.aptechka.app.data.AppDatabase
 import ru.aptechka.app.model.*
+import ru.aptechka.app.scanner.AnalogSuggestion
+import ru.aptechka.app.scanner.AnalogsResult
 import ru.aptechka.app.scanner.BarcodeLookupService
 import ru.aptechka.app.scanner.CameraScannerSection
 import ru.aptechka.app.scanner.GigaChatResult
@@ -102,7 +104,6 @@ class MainActivity : ComponentActivity() {
                 else -> systemDark
             }
 
-            // Синхронизируем цвет системного статус-бара и кнопок навигации с темой
             LaunchedEffect(isDark) {
                 enableEdgeToEdge(
                     statusBarStyle = if (isDark) {
@@ -172,7 +173,6 @@ fun AptechkaApp(
         mutableStateOf(prefs.getBoolean("expiry_notifications_enabled", true))
     }
 
-    // Список аптечек пользователя и активная аптечка
     var kits by remember {
         val saved = prefs.getString("user_kits_csv", "Дом") ?: "Дом"
         val parsed = saved.split("|").map { it.trim() }.filter { it.isNotEmpty() }.ifEmpty { listOf("Дом") }
@@ -222,10 +222,10 @@ fun AptechkaApp(
         }
     }
 
-    // Свайп-навигация между 3 основными разделами
     val pagerState = rememberPagerState(initialPage = 0, pageCount = { 3 })
 
     var showAddSheet by remember { mutableStateOf(false) }
+    var showShoppingSheet by remember { mutableStateOf(false) }
     var selectedMedicineId by remember { mutableStateOf<Long?>(null) }
     var courseTargetMedicine by remember { mutableStateOf<Medicine?>(null) }
 
@@ -235,6 +235,11 @@ fun AptechkaApp(
 
     val activeKitMedicines = remember(medicines, activeKit) {
         medicines.filter { it.kitName.equals(activeKit, ignoreCase = true) }
+    }
+
+    // Позиции для авто-списка покупок по всем аптечкам
+    val shoppingCandidates = remember(medicines) {
+        medicines.filter { it.quantity <= 2 || it.expiryStatus != ExpiryStatus.GOOD }
     }
 
     if (showCreateKitDialog) {
@@ -261,7 +266,6 @@ fun AptechkaApp(
         bottomBar = {
             SmoothFixedBottomBar(
                 selectedTab = pagerState.currentPage,
-                isDarkTheme = isDarkTheme,
                 onSelectTab = { index ->
                     scope.launch {
                         pagerState.animateScrollToPage(
@@ -290,7 +294,16 @@ fun AptechkaApp(
                     onSelectKit = { kit -> saveKitsState(kits, kit) },
                     onAddKitClick = { showCreateKitDialog = true },
                     medicines = activeKitMedicines,
+                    shoppingCount = shoppingCandidates.size,
+                    isPro = isPro,
                     isDarkTheme = isDarkTheme,
+                    onOpenShoppingList = {
+                        if (isPro) {
+                            showShoppingSheet = true
+                        } else {
+                            scope.launch { pagerState.animateScrollToPage(2) }
+                        }
+                    },
                     onOpenScanner = { showAddSheet = true },
                     onDecrement = { id ->
                         scope.launch { medicineDao.changeQuantity(id, -1) }
@@ -330,6 +343,8 @@ fun AptechkaApp(
                     isDarkTheme = isDarkTheme,
                     kits = kits,
                     activeKit = activeKit,
+                    shoppingCount = shoppingCandidates.size,
+                    onOpenShoppingList = { showShoppingSheet = true },
                     onSelectKitAndOpen = { kit ->
                         saveKitsState(kits, kit)
                         scope.launch { pagerState.animateScrollToPage(0) }
@@ -367,6 +382,38 @@ fun AptechkaApp(
         }
     }
 
+    if (showShoppingSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showShoppingSheet = false },
+            containerColor = MaterialTheme.colorScheme.surface,
+            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+        ) {
+            ShoppingListSheet(
+                itemsToBuy = shoppingCandidates,
+                isDarkTheme = isDarkTheme,
+                onRestockMedicine = { med ->
+                    scope.launch {
+                        val newExpiry = if (med.expiryStatus != ExpiryStatus.GOOD) {
+                            LocalDate.now().plusMonths(12).toEpochDay()
+                        } else {
+                            med.expiryEpochDay
+                        }
+                        medicineDao.update(
+                            med.copy(
+                                quantity = med.quantity + 10,
+                                expiryEpochDay = newExpiry
+                            )
+                        )
+                    }
+                },
+                onOpenDetails = { med ->
+                    showShoppingSheet = false
+                    selectedMedicineId = med.id
+                }
+            )
+        }
+    }
+
     selectedMedicine?.let { current ->
         ModalBottomSheet(
             onDismissRequest = { selectedMedicineId = null },
@@ -375,7 +422,17 @@ fun AptechkaApp(
         ) {
             MedicineDetailsSheet(
                 medicine = current,
+                allMedicines = medicines,
+                isPro = isPro,
                 isDarkTheme = isDarkTheme,
+                onOpenPro = {
+                    selectedMedicineId = null
+                    scope.launch { pagerState.animateScrollToPage(2) }
+                },
+                onSelectLocalAnalog = { analogMed ->
+                    saveKitsState(kits, analogMed.kitName)
+                    selectedMedicineId = analogMed.id
+                },
                 onPhotoUpdated = { newPath ->
                     scope.launch {
                         current.photoPath?.takeIf { it != newPath }?.let { oldPath ->
@@ -462,7 +519,6 @@ fun AptechkaApp(
 @Composable
 private fun SmoothFixedBottomBar(
     selectedTab: Int,
-    isDarkTheme: Boolean,
     onSelectTab: (Int) -> Unit
 ) {
     val navItems = listOf(
@@ -507,7 +563,6 @@ private fun SmoothFixedBottomBar(
                         label = "tabScale"
                     )
 
-                    // Равная ширина для каждой вкладки и постоянный заголовок — никаких скачков при навигации
                     Box(
                         modifier = Modifier
                             .weight(1f)
@@ -542,6 +597,197 @@ private fun SmoothFixedBottomBar(
                             )
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ShoppingListSheet(
+    itemsToBuy: List<Medicine>,
+    isDarkTheme: Boolean,
+    onRestockMedicine: (Medicine) -> Unit,
+    onOpenDetails: (Medicine) -> Unit
+) {
+    var manualItems by remember { mutableStateOf(listOf("Бинт стерильный", "Пластырь бактерицидный")) }
+    var newManualText by remember { mutableStateOf("") }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .imePadding()
+            .padding(horizontal = 20.dp, vertical = 8.dp)
+            .padding(bottom = 28.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column {
+                Text(
+                    text = "Авто-список покупок",
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = "Формируется из заканчивающихся и просроченных лекарств",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = AmberPrimary
+            ) {
+                Text(
+                    text = "PRO",
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = ObsidianInk
+                )
+            }
+        }
+
+        if (itemsToBuy.isEmpty()) {
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
+            ) {
+                Column(
+                    modifier = Modifier.padding(20.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Text("Все запасы в норме ✓", fontWeight = FontWeight.Bold)
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "Когда лекарств останется ≤ 2 шт. или истечёт срок годности, они появятся здесь автоматически",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        } else {
+            itemsToBuy.forEach { med ->
+                val reason = when {
+                    med.expiryStatus == ExpiryStatus.EXPIRED -> "Истёк срок годности (${med.kitName})"
+                    med.expiryStatus == ExpiryStatus.EXPIRING_SOON -> "Скоро истекает срок (${med.kitName})"
+                    else -> "Осталось ${med.quantity} ${med.unit} (${med.kitName})"
+                }
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .clickable { onOpenDetails(med) },
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = med.name,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = reason,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (med.expiryStatus == ExpiryStatus.EXPIRED) {
+                                    if (isDarkTheme) ErrorDark else ErrorLight
+                                } else {
+                                    if (isDarkTheme) AmberPrimary else AmberTextLightMode
+                                }
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Button(
+                            onClick = { onRestockMedicine(med) },
+                            shape = RoundedCornerShape(11.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = AmberPrimary,
+                                contentColor = ObsidianInk
+                            )
+                        ) {
+                            Icon(Icons.Rounded.AddShoppingCart, null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(5.dp))
+                            Text("Куплено", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+        }
+
+        Divider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
+
+        Text(
+            text = "Дополнительные заметки к покупке",
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.Bold
+        )
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            OutlinedTextField(
+                value = newManualText,
+                onValueChange = { newManualText = it },
+                modifier = Modifier.weight(1f),
+                placeholder = { Text("Добавить в список...") },
+                singleLine = true,
+                shape = RoundedCornerShape(14.dp)
+            )
+            Surface(
+                onClick = {
+                    val clean = newManualText.trim()
+                    if (clean.isNotEmpty()) {
+                        manualItems = manualItems + clean
+                        newManualText = ""
+                    }
+                },
+                shape = RoundedCornerShape(14.dp),
+                color = AmberPrimary,
+                modifier = Modifier.size(50.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(Icons.Rounded.Add, contentDescription = "Добавить", tint = ObsidianInk)
+                }
+            }
+        }
+
+        manualItems.forEach { itemText ->
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    Icons.Rounded.ShoppingCart,
+                    contentDescription = null,
+                    tint = if (isDarkTheme) AmberPrimary else ObsidianInk,
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(modifier = Modifier.width(10.dp))
+                Text(text = itemText, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                IconButton(
+                    onClick = { manualItems = manualItems - itemText },
+                    modifier = Modifier.size(26.dp)
+                ) {
+                    Icon(Icons.Rounded.Check, contentDescription = "Куплено", modifier = Modifier.size(16.dp))
                 }
             }
         }
@@ -776,7 +1022,10 @@ fun KitScreen(
     onSelectKit: (String) -> Unit,
     onAddKitClick: () -> Unit,
     medicines: List<Medicine>,
+    shoppingCount: Int,
+    isPro: Boolean,
     isDarkTheme: Boolean,
+    onOpenShoppingList: () -> Unit,
     onOpenScanner: () -> Unit,
     onDecrement: (Long) -> Unit,
     onOpenDetails: (Medicine) -> Unit
@@ -812,7 +1061,6 @@ fun KitScreen(
         contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 14.dp, bottom = 28.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // Шапка с переключателем аптечек (Дом / Дача / +) и кнопкой сканера
         item {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(
@@ -820,7 +1068,7 @@ fun KitScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column {
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = "Аптечка • $activeKit",
                             style = MaterialTheme.typography.headlineSmall,
@@ -833,24 +1081,55 @@ fun KitScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                    Surface(
-                        onClick = onOpenScanner,
-                        shape = RoundedCornerShape(14.dp),
-                        color = AmberPrimary,
-                        modifier = Modifier.size(44.dp)
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Rounded.QrCodeScanner,
-                                contentDescription = "Сканировать",
-                                tint = ObsidianInk,
-                                modifier = Modifier.size(22.dp)
-                            )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        // Кнопка авто-списка покупок
+                        Surface(
+                            onClick = onOpenShoppingList,
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.surface,
+                            border = if (!isDarkTheme) BorderStroke(1.dp, MaterialTheme.colorScheme.outline) else null,
+                            modifier = Modifier.height(44.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.ShoppingCart,
+                                    contentDescription = "Список покупок",
+                                    tint = if (isDarkTheme) AmberPrimary else ObsidianInk,
+                                    modifier = Modifier.size(19.dp)
+                                )
+                                if (isPro && shoppingCount > 0) {
+                                    Text(
+                                        text = "$shoppingCount",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (isDarkTheme) AmberPrimary else ObsidianInk
+                                    )
+                                }
+                            }
+                        }
+
+                        Surface(
+                            onClick = onOpenScanner,
+                            shape = RoundedCornerShape(14.dp),
+                            color = AmberPrimary,
+                            modifier = Modifier.size(44.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Rounded.QrCodeScanner,
+                                    contentDescription = "Сканировать",
+                                    tint = ObsidianInk,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
                         }
                     }
                 }
 
-                // Лента переключения аптечек + кнопка добавления новой
                 LazyRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
@@ -917,7 +1196,6 @@ fun KitScreen(
             }
         }
 
-        // Жёлтая Hero-карточка состояния аптечки
         item {
             val prepWord = pluralizeRu(medicines.size, "препарат", "препарата", "препаратов")
             AmberHeroProgressCard(
@@ -939,7 +1217,6 @@ fun KitScreen(
             )
         }
 
-        // Строка поиска
         item {
             OutlinedTextField(
                 value = searchQuery,
@@ -977,7 +1254,6 @@ fun KitScreen(
             )
         }
 
-        // Фильтры
         item {
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(filters) { filter ->
@@ -1246,7 +1522,11 @@ private fun KeyValueRow(label: String, value: String, highlight: Boolean = false
 @Composable
 fun MedicineDetailsSheet(
     medicine: Medicine,
+    allMedicines: List<Medicine>,
+    isPro: Boolean,
     isDarkTheme: Boolean,
+    onOpenPro: () -> Unit,
+    onSelectLocalAnalog: (Medicine) -> Unit,
     onPhotoUpdated: (String) -> Unit,
     onChangeQty: (Int) -> Unit,
     onOpenCourseSetup: () -> Unit,
@@ -1255,6 +1535,22 @@ fun MedicineDetailsSheet(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var showCameraDialog by remember { mutableStateOf(false) }
+
+    // Поиск аналогов по составу
+    var isLoadingAnalogs by remember { mutableStateOf(false) }
+    var aiAnalogs by remember { mutableStateOf<List<AnalogSuggestion>>(emptyList()) }
+    var analogsError by remember { mutableStateOf<String?>(null) }
+
+    val localAnalogs = remember(medicine, allMedicines) {
+        if (medicine.activeSubstance.isBlank()) {
+            emptyList()
+        } else {
+            allMedicines.filter {
+                it.id != medicine.id &&
+                    it.activeSubstance.equals(medicine.activeSubstance, ignoreCase = true)
+            }
+        }
+    }
 
     val galleryLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.GetContent()
@@ -1449,6 +1745,183 @@ fun MedicineDetailsSheet(
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+            }
+        }
+
+        // Блок PRO: Поиск аналогов по составу (в ваших аптечках + в аптеках через ИИ)
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(16.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
+        ) {
+            Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            Icons.Rounded.CompareArrows,
+                            contentDescription = null,
+                            tint = if (isDarkTheme) AmberPrimary else ObsidianInk,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "Аналоги по составу",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = AmberPrimary
+                    ) {
+                        Text(
+                            text = "PRO",
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = ObsidianInk
+                        )
+                    }
+                }
+
+                if (!isPro) {
+                    Text(
+                        text = "Доступно в PRO: показывает аналоги из ваших аптечек и подбирает заменители по действующему веществу.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedButton(
+                        onClick = onOpenPro,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Открыть PRO")
+                    }
+                } else {
+                    if (localAnalogs.isNotEmpty()) {
+                        Text(
+                            text = "Уже есть у вас дома:",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (isDarkTheme) AmberPrimary else AmberTextLightMode
+                        )
+                        localAnalogs.forEach { localItem ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(MaterialTheme.colorScheme.surface)
+                                    .clickable { onSelectLocalAnalog(localItem) }
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = localItem.name,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Text(
+                                        text = "Аптечка «${localItem.kitName}» • ${localItem.formattedExpiry}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Text(
+                                    text = "${localItem.quantity} ${localItem.unit}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
+
+                    if (aiAnalogs.isNotEmpty()) {
+                        Text(
+                            text = "Аптечные аналоги:",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (isDarkTheme) AmberPrimary else AmberTextLightMode
+                        )
+                        aiAnalogs.forEach { analog ->
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(MaterialTheme.colorScheme.surface)
+                                    .padding(horizontal = 12.dp, vertical = 8.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        text = analog.name,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Text(
+                                        text = analog.type,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (isDarkTheme) AmberPrimary else AmberTextLightMode,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                                if (analog.note.isNotBlank()) {
+                                    Spacer(modifier = Modifier.height(2.dp))
+                                    Text(
+                                        text = analog.note,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    analogsError?.let { err ->
+                        Text(
+                            text = err,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+
+                    OutlinedButton(
+                        onClick = {
+                            scope.launch {
+                                isLoadingAnalogs = true
+                                analogsError = null
+                                when (val res = GigaChatVisionService.findAnalogs(medicine.name, medicine.activeSubstance)) {
+                                    is AnalogsResult.Success -> aiAnalogs = res.data.analogs
+                                    is AnalogsResult.Error -> analogsError = res.message
+                                }
+                                isLoadingAnalogs = false
+                            }
+                        },
+                        enabled = !isLoadingAnalogs,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        if (isLoadingAnalogs) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Подбираем аналоги...")
+                        } else {
+                            Icon(Icons.Rounded.AutoAwesome, null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(if (aiAnalogs.isEmpty()) "Подобрать аптечные аналоги" else "Обновить список аналогов")
+                        }
+                    }
+                }
             }
         }
 
@@ -2469,6 +2942,8 @@ fun ProAndSettingsScreen(
     isDarkTheme: Boolean,
     kits: List<String>,
     activeKit: String,
+    shoppingCount: Int,
+    onOpenShoppingList: () -> Unit,
     onSelectKitAndOpen: (String) -> Unit,
     onAddKitClick: () -> Unit,
     onDeleteKit: (String) -> Unit,
@@ -2488,7 +2963,7 @@ fun ProAndSettingsScreen(
             text = {
                 Text(
                     "Оплата через RuStore Pay подключается при финальной публикации. " +
-                        "Для проверки безлимитного режима и создания нескольких аптечек нажми «Активировать демо-PRO»."
+                        "Для проверки безлимитного режима, нескольких аптечек, авто-списка покупок и поиска аналогов нажми «Активировать демо-PRO»."
                 )
             },
             confirmButton = {
@@ -2520,7 +2995,6 @@ fun ProAndSettingsScreen(
             )
         }
 
-        // Карточка PRO
         item {
             Surface(
                 modifier = Modifier.fillMaxWidth(),
@@ -2544,8 +3018,8 @@ fun ProAndSettingsScreen(
                     Text(
                         text = "• Безлимитное ИИ-распознавание лекарств по фото\n" +
                             "• Неограниченное число аптечек (Дом, Дача, Машина)\n" +
-                            "• Семейный доступ с синхронизацией в реальном времени\n" +
-                            "• Авто-список покупок и поиск аналогов по составу",
+                            "• Авто-список покупок и поиск аналогов по составу\n" +
+                            "• Семейный доступ с синхронизацией в реальном времени",
                         style = MaterialTheme.typography.bodyMedium,
                         color = ObsidianInk.copy(alpha = 0.85f)
                     )
@@ -2580,7 +3054,59 @@ fun ProAndSettingsScreen(
             }
         }
 
-        // Управление аптечками (Дом, Дача, Машина + создание новой)
+        // Быстрый доступ к авто-списку покупок
+        item {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(18.dp))
+                    .clickable {
+                        if (isPro) onOpenShoppingList() else showPaywallNotice = true
+                    },
+                shape = RoundedCornerShape(18.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = if (!isDarkTheme) BorderStroke(1.dp, MaterialTheme.colorScheme.outline) else null
+            ) {
+                Row(
+                    modifier = Modifier.padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(MaterialTheme.colorScheme.surfaceVariant),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            Icons.Rounded.ShoppingCart,
+                            contentDescription = null,
+                            tint = if (isDarkTheme) AmberPrimary else ObsidianInk
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Авто-список покупок", fontWeight = FontWeight.SemiBold)
+                        Text(
+                            text = if (isPro) {
+                                "Позиций к пополнению: $shoppingCount • Нажми, чтобы открыть"
+                            } else {
+                                "Доступно в Аптечка PRO"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Icon(
+                        Icons.Rounded.ChevronRight,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+
+        // Управление аптечками
         item {
             Surface(
                 modifier = Modifier.fillMaxWidth(),
@@ -2680,7 +3206,6 @@ fun ProAndSettingsScreen(
             }
         }
 
-        // Выбор темы: Тёмная / Светлая / Система
         item {
             Surface(
                 modifier = Modifier.fillMaxWidth(),
