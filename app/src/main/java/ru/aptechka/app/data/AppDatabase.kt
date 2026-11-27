@@ -1,7 +1,15 @@
 package ru.aptechka.app.data
 
 import android.content.Context
-import androidx.room.*
+import androidx.room.Dao
+import androidx.room.Database
+import androidx.room.Delete
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
+import androidx.room.Query
+import androidx.room.Room
+import androidx.room.RoomDatabase
+import androidx.room.Update
 import kotlinx.coroutines.flow.Flow
 import ru.aptechka.app.model.IntakeItem
 import ru.aptechka.app.model.Medicine
@@ -25,11 +33,14 @@ interface MedicineDao {
 
     @Query("UPDATE medicines SET quantity = MAX(0, quantity + :delta) WHERE id = :id")
     suspend fun changeQuantity(id: Long, delta: Int)
+
+    @Query("UPDATE medicines SET photoPath = :photoPath WHERE id = :id")
+    suspend fun updatePhoto(id: Long, photoPath: String?)
 }
 
 @Dao
 interface IntakeDao {
-    @Query("SELECT * FROM intake_items ORDER BY id ASC")
+    @Query("SELECT * FROM intake_items ORDER BY timeText ASC")
     fun getAllIntake(): Flow<List<IntakeItem>>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
@@ -47,7 +58,7 @@ interface IntakeDao {
 
 @Database(
     entities = [Medicine::class, IntakeItem::class],
-    version = 1,
+    version = 3,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -64,7 +75,9 @@ abstract class AppDatabase : RoomDatabase() {
                     context.applicationContext,
                     AppDatabase::class.java,
                     "aptechka_database.db"
-                ).build()
+                )
+                    .fallbackToDestructiveMigration()
+                    .build()
                 INSTANCE = instance
                 instance
             }
