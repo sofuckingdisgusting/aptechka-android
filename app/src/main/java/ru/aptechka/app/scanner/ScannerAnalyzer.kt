@@ -56,11 +56,11 @@ class MedicineFrameAnalyzer(
                 for (code in barcodes) {
                     val raw = code.rawValue ?: continue
                     val parsed = parseGs1DataMatrix(raw)
-                    detectedBarcode = parsed.first ?: raw
+                    detectedBarcode = parsed.first ?: raw.filter { it.isDigit() }.takeIf { it.length >= 8 }
                     if (parsed.second != null) {
                         gs1Expiry = parsed.second
                     }
-                    break
+                    if (detectedBarcode != null || gs1Expiry != null) break
                 }
             }
             .addOnCompleteListener {
@@ -77,9 +77,7 @@ class MedicineFrameAnalyzer(
                             onResult(
                                 ScanDetectionResult(
                                     barcode = detectedBarcode,
-                                    detectedExpiryDate = textExpiry,
-                                    detectedTitle = null,
-                                    detectedDosage = null
+                                    detectedExpiryDate = textExpiry
                                 )
                             )
                         }
@@ -130,6 +128,7 @@ class MedicineFrameAnalyzer(
         val normalized = lines.joinToString(" ")
             .replace(Regex("""(?<=\d)[OoОо]|[OoОо](?=\d)"""), "0")
 
+        val minValidYear = LocalDate.now().year - 1
         val foundDates = mutableListOf<LocalDate>()
 
         val fullDateRegex = Regex("""(?:^|[^\d])([0-2]\d|3[01])\s*[./-]\s*(0[1-9]|1[0-2])\s*[./-]\s*((?:20)?2[4-9]|(?:20)?3[0-9])(?:[^\d]|$)""")
@@ -138,6 +137,7 @@ class MedicineFrameAnalyzer(
             val month = match.groupValues[2].toIntOrNull() ?: continue
             val rawYear = match.groupValues[3].toIntOrNull() ?: continue
             val year = if (rawYear < 100) 2000 + rawYear else rawYear
+            if (year < minValidYear) continue
             runCatching {
                 LocalDate.of(year, month, day.coerceIn(1, YearMonth.of(year, month).lengthOfMonth()))
             }.getOrNull()?.let { foundDates.add(it) }
@@ -148,11 +148,13 @@ class MedicineFrameAnalyzer(
             val month = match.groupValues[1].toIntOrNull() ?: continue
             val rawYear = match.groupValues[2].toIntOrNull() ?: continue
             val year = if (rawYear < 100) 2000 + rawYear else rawYear
+            if (year < minValidYear) continue
             runCatching {
                 YearMonth.of(year, month).atEndOfMonth()
             }.getOrNull()?.let { foundDates.add(it) }
         }
 
+        // Берём самую позднюю дату (отсекает дату производства в пользу срока годности)
         return foundDates.maxOrNull()
     }
 }
