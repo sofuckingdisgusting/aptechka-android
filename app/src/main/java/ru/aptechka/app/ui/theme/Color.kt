@@ -2,26 +2,27 @@ package ru.aptechka.app.ui.theme
 
 import androidx.compose.ui.graphics.Color
 
-// Фирменная палитра (графит + янтарный жёлтый)
+// Фирменные акценты
 val AmberPrimary = Color(0xFFFCD13A)
-val AmberPrimaryPressed = Color(0xFFE5BC28)
-val ObsidianInk = Color(0xFF181A1F)
+val AmberPrimaryDeep = Color(0xFFE5B819)
+val AmberTextLightMode = Color(0xFF9A6B00)
+val ObsidianInk = Color(0xFF16181D)
 
-// Тёмная тема
-val DarkBg = Color(0xFF16181D)
-val DarkSurface = Color(0xFF21242B)
-val DarkSurfaceElevated = Color(0xFF2A2E37)
-val DarkOutline = Color(0xFF343945)
+// Тёмная тема (графит)
+val DarkBg = Color(0xFF14161B)
+val DarkSurface = Color(0xFF1E2128)
+val DarkSurfaceElevated = Color(0xFF282C35)
+val DarkOutline = Color(0xFF343946)
 val DarkTextPrimary = Color(0xFFF5F6F8)
-val DarkTextSecondary = Color(0xFF8B91A0)
+val DarkTextSecondary = Color(0xFF8E95A5)
 
 // Светлая тема
-val LightBg = Color(0xFFF5F6F8)
+val LightBg = Color(0xFFF4F5F8)
 val LightSurface = Color(0xFFFFFFFF)
-val LightSurfaceElevated = Color(0xFFECEEF2)
-val LightOutline = Color(0xFFDFE2EA)
-val LightTextPrimary = Color(0xFF181A1F)
-val LightTextSecondary = Color(0xFF6E7485)
+val LightSurfaceElevated = Color(0xFFECEEF3)
+val LightOutline = Color(0xFFDCE0E9)
+val LightTextPrimary = Color(0xFF16181D)
+val LightTextSecondary = Color(0xFF666D7E)
 
 // Статусы сроков годности
 val WarningLight = Color(0xFFB45309)
