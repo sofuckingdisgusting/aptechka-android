@@ -34,10 +34,15 @@ import ru.aptechka.app.data.AppDatabase
 import ru.aptechka.app.model.*
 import ru.aptechka.app.scanner.BarcodeLookupService
 import ru.aptechka.app.scanner.CameraScannerSection
+import ru.aptechka.app.scanner.GigaChatResult
+import ru.aptechka.app.scanner.GigaChatVisionService
 import ru.aptechka.app.ui.theme.*
 import java.io.File
 import java.time.LocalDate
+import java.time.YearMonth
 import java.time.format.DateTimeFormatter
+
+private const val FREE_AI_SCANS_LIMIT = 10
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -67,6 +72,7 @@ fun AptechkaApp(
     onThemeChange: (Boolean?) -> Unit
 ) {
     val context = LocalContext.current
+    val prefs = remember { context.getSharedPreferences("aptechka_prefs", Context.MODE_PRIVATE) }
     val db = remember { AppDatabase.getInstance(context) }
     val medicineDao = remember { db.medicineDao() }
     val intakeDao = remember { db.intakeDao() }
@@ -75,8 +81,10 @@ fun AptechkaApp(
     val medicines by medicineDao.getAllMedicines().collectAsState(initial = emptyList())
     val intakeItems by intakeDao.getAllIntake().collectAsState(initial = emptyList())
 
+    var isPro by remember { mutableStateOf(prefs.getBoolean("is_pro", false)) }
+    var aiScansUsed by remember { mutableIntStateOf(prefs.getInt("ai_scans_used", 0)) }
+
     LaunchedEffect(Unit) {
-        val prefs = context.getSharedPreferences("aptechka_prefs", Context.MODE_PRIVATE)
         if (!prefs.getBoolean("db_seeded", false)) {
             medicineDao.insertAll(sampleMedicines())
             intakeDao.insertAll(sampleIntakeItems())
@@ -173,8 +181,14 @@ fun AptechkaApp(
                     }
                 )
                 2 -> ProAndSettingsScreen(
+                    isPro = isPro,
+                    freeScansLeft = (FREE_AI_SCANS_LIMIT - aiScansUsed).coerceAtLeast(0),
                     themeOverride = themeOverride,
-                    onThemeChange = onThemeChange
+                    onThemeChange = onThemeChange,
+                    onTogglePro = {
+                        isPro = !isPro
+                        prefs.edit().putBoolean("is_pro", isPro).apply()
+                    }
                 )
             }
         }
@@ -228,6 +242,18 @@ fun AptechkaApp(
         ) {
             AddMedicineSheet(
                 existingMedicines = medicines,
+                isPro = isPro,
+                freeScansLeft = (FREE_AI_SCANS_LIMIT - aiScansUsed).coerceAtLeast(0),
+                onAiScanConsumed = {
+                    if (!isPro) {
+                        aiScansUsed += 1
+                        prefs.edit().putInt("ai_scans_used", aiScansUsed).apply()
+                    }
+                },
+                onOpenProTab = {
+                    showAddSheet = false
+                    selectedTab = 2
+                },
                 onSave = { newMed ->
                     scope.launch {
                         medicineDao.insert(newMed)
@@ -640,24 +666,82 @@ fun MedicineDetailsSheet(
 @Composable
 fun AddMedicineSheet(
     existingMedicines: List<Medicine>,
+    isPro: Boolean,
+    freeScansLeft: Int,
+    onAiScanConsumed: () -> Unit,
+    onOpenProTab: () -> Unit,
     onSave: (Medicine) -> Unit
 ) {
+    val scope = rememberCoroutineScope()
+
     var name by remember { mutableStateOf("") }
+    var activeSubstance by remember { mutableStateOf("") }
     var nameManuallyEdited by remember { mutableStateOf(false) }
     var nameResolvedFromDb by remember { mutableStateOf(false) }
     var dosageNote by remember { mutableStateOf("") }
     var quantityText by remember { mutableStateOf("10") }
+    var unit by remember { mutableStateOf("шт.") }
     var expiryDate by remember { mutableStateOf(LocalDate.now().plusMonths(12)) }
     var expiryDetected by remember { mutableStateOf(false) }
     var photoPath by remember { mutableStateOf<String?>(null) }
     var barcode by remember { mutableStateOf("") }
-    var isLookingUpOnline by remember { mutableStateOf(false) }
     var hasScannedData by remember { mutableStateOf(false) }
+
+    var isAiAnalyzing by remember { mutableStateOf(false) }
+    var aiStatusMessage by remember { mutableStateOf<String?>(null) }
 
     val availableTags = listOf("Боль", "Температура", "Простуда", "ЖКТ", "Аллергия")
     var selectedTags by remember { mutableStateOf(setOf<String>()) }
 
-    // Поиск препарата в локальной и интернет-базе сразу после считывания штрихкода / Честного ЗНАКа
+    val canUseAi = isPro || freeScansLeft > 0
+
+    fun runAiRecognition(path: String) {
+        if (!canUseAi) {
+            aiStatusMessage = "Бесплатные ИИ-сканы закончились. Введи данные вручную или открой PRO"
+            return
+        }
+        scope.launch {
+            isAiAnalyzing = true
+            aiStatusMessage = "ИИ изучает упаковку..."
+            when (val res = GigaChatVisionService.analyzeMedicinePhoto(path)) {
+                is GigaChatResult.Success -> {
+                    onAiScanConsumed()
+                    val data = res.data
+                    name = data.name
+                    nameResolvedFromDb = true
+                    if (data.activeSubstance.isNotBlank()) {
+                        activeSubstance = data.activeSubstance
+                    }
+                    if (data.dosageNote.isNotBlank()) {
+                        dosageNote = data.dosageNote
+                    }
+                    if (data.expiryYear != null && data.expiryMonth != null) {
+                        runCatching {
+                            YearMonth.of(data.expiryYear, data.expiryMonth).atEndOfMonth()
+                        }.getOrNull()?.let {
+                            expiryDate = it
+                            expiryDetected = true
+                        }
+                    }
+                    if (data.quantity != null) {
+                        quantityText = data.quantity.toString()
+                    }
+                    if (data.unit.isNotBlank()) {
+                        unit = data.unit
+                    }
+                    if (data.tags.isNotEmpty()) {
+                        selectedTags = data.tags.toSet()
+                    }
+                    aiStatusMessage = "Упаковка распознана ✓"
+                }
+                is GigaChatResult.Error -> {
+                    aiStatusMessage = res.message
+                }
+            }
+            isAiAnalyzing = false
+        }
+    }
+
     LaunchedEffect(barcode) {
         if (barcode.isBlank()) return@LaunchedEffect
 
@@ -667,16 +751,14 @@ fun AddMedicineSheet(
                 name = knownLocal.name
                 nameResolvedFromDb = true
             }
+            if (activeSubstance.isBlank()) activeSubstance = knownLocal.activeSubstance
             if (dosageNote.isBlank()) dosageNote = knownLocal.dosageNote
             if (selectedTags.isEmpty()) selectedTags = knownLocal.tags.toSet()
             return@LaunchedEffect
         }
 
-        isLookingUpOnline = true
         val remote = BarcodeLookupService.lookupByBarcode(barcode)
-        isLookingUpOnline = false
-
-        if (remote != null && !nameManuallyEdited) {
+        if (remote != null && !nameManuallyEdited && !nameResolvedFromDb) {
             name = remote.title
             nameResolvedFromDb = true
         }
@@ -692,7 +774,7 @@ fun AddMedicineSheet(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         CameraScannerSection(
-            hasScannedData = hasScannedData,
+            hasScannedData = hasScannedData || nameResolvedFromDb,
             photoSaved = photoPath != null,
             onScanResult = { result ->
                 hasScannedData = true
@@ -700,65 +782,70 @@ fun AddMedicineSheet(
                 if (result.barcode != null && barcode.isBlank()) {
                     barcode = result.barcode
                 }
-
-                if (result.detectedExpiryDate != null) {
+                if (result.detectedExpiryDate != null && !expiryDetected) {
                     expiryDate = result.detectedExpiryDate
                     expiryDetected = true
                 }
-
-                // Подставляем текст с коробки, только если имя ещё не найдено по штрихкоду и не введено руками
                 if (result.detectedTitle != null && !nameManuallyEdited && !nameResolvedFromDb) {
                     name = result.detectedTitle
                 }
-
                 if (result.detectedDosage != null && dosageNote.isBlank()) {
                     dosageNote = "Дозировка: ${result.detectedDosage}"
                 }
             },
             onPhotoCaptured = { savedPath ->
                 photoPath = savedPath
+                runAiRecognition(savedPath)
             }
         )
 
-        // Статусы сканирования
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        // Статус ИИ-распознавания и остаток бесплатных попыток
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(14.dp))
+                .clickable(enabled = !canUseAi, onClick = onOpenProTab),
+            shape = RoundedCornerShape(14.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant
         ) {
-            AssistChip(
-                onClick = {},
-                label = {
-                    Text(
-                        when {
-                            isLookingUpOnline -> "Поиск по коду..."
-                            nameResolvedFromDb -> "Найдено в базе ✓"
-                            barcode.isNotBlank() -> "Код считан ✓"
-                            else -> "Наведи на код"
-                        }
+            Row(
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (isAiAnalyzing) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(18.dp),
+                        strokeWidth = 2.dp
+                    )
+                } else {
+                    Icon(
+                        Icons.Rounded.AutoAwesome,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp)
                     )
                 }
-            )
-            AssistChip(
-                onClick = {},
-                label = {
-                    Text(
-                        if (expiryDetected) {
-                            "Срок: ${expiryDate.format(DateTimeFormatter.ofPattern("MM.yyyy"))}"
-                        } else {
-                            "Покажи дату"
-                        }
-                    )
-                }
-            )
-            if (name.isNotBlank()) {
-                AssistChip(
-                    onClick = {
-                        name = ""
-                        nameManuallyEdited = false
-                        nameResolvedFromDb = false
+                Spacer(modifier = Modifier.width(10.dp))
+                Text(
+                    text = aiStatusMessage ?: if (isPro) {
+                        "Сфоткай пачку — ИИ заполнит карточку (PRO безлимит)"
+                    } else if (freeScansLeft > 0) {
+                        "Сфоткай пачку для автозаполнения (осталось $freeScansLeft из $FREE_AI_SCANS_LIMIT)"
+                    } else {
+                        "Бесплатные ИИ-сканы исчерпаны • Открыть PRO →"
                     },
-                    label = { Text("Сброс") }
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.weight(1f)
                 )
+                if (!isAiAnalyzing && photoPath != null && canUseAi) {
+                    IconButton(
+                        onClick = { photoPath?.let { runAiRecognition(it) } },
+                        modifier = Modifier.size(28.dp)
+                    ) {
+                        Icon(Icons.Rounded.Refresh, contentDescription = "Повторить ИИ", modifier = Modifier.size(18.dp))
+                    }
+                }
             }
         }
 
@@ -777,7 +864,7 @@ fun AddMedicineSheet(
                         nameManuallyEdited = false
                         nameResolvedFromDb = false
                     }) {
-                        Icon(Icons.Rounded.Refresh, contentDescription = "Очистить название")
+                        Icon(Icons.Rounded.Refresh, contentDescription = "Очистить")
                     }
                 }
             },
@@ -803,7 +890,7 @@ fun AddMedicineSheet(
                 value = quantityText,
                 onValueChange = { quantityText = it.filter { ch -> ch.isDigit() } },
                 modifier = Modifier.weight(0.9f),
-                label = { Text("Остаток") },
+                label = { Text("Остаток ($unit)") },
                 singleLine = true,
                 shape = RoundedCornerShape(16.dp)
             )
@@ -850,8 +937,10 @@ fun AddMedicineSheet(
                     onSave(
                         Medicine(
                             name = name.trim(),
+                            activeSubstance = activeSubstance.trim(),
                             dosageNote = dosageNote.trim(),
                             quantity = quantityText.toIntOrNull() ?: 1,
+                            unit = unit,
                             expiryEpochDay = expiryDate.toEpochDay(),
                             tagsCsv = selectedTags.joinToString(", "),
                             photoPath = photoPath,
@@ -860,7 +949,7 @@ fun AddMedicineSheet(
                     )
                 }
             },
-            enabled = name.isNotBlank(),
+            enabled = name.isNotBlank() && !isAiAnalyzing,
             modifier = Modifier
                 .fillMaxWidth()
                 .height(52.dp),
@@ -1005,8 +1094,11 @@ fun IntakeScreen(
 
 @Composable
 fun ProAndSettingsScreen(
+    isPro: Boolean,
+    freeScansLeft: Int,
     themeOverride: Boolean?,
-    onThemeChange: (Boolean?) -> Unit
+    onThemeChange: (Boolean?) -> Unit,
+    onTogglePro: () -> Unit
 ) {
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -1032,26 +1124,38 @@ fun ProAndSettingsScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Text(
-                        text = "Аптечка PRO навсегда",
+                        text = if (isPro) "Аптечка PRO активна ✓" else "Аптечка PRO навсегда",
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onPrimaryContainer
                     )
                     Text(
-                        text = "• Семейный доступ с синхронизацией в реальном времени\n" +
+                        text = "• Безлимитное ИИ-распознавание лекарств по фото\n" +
+                            "• Семейный доступ с синхронизацией в реальном времени\n" +
                             "• Неограниченное число аптечек (Дом, Дача, Машина)\n" +
                             "• Авто-список покупок и поиск аналогов по составу",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onPrimaryContainer
                     )
+                    if (!isPro) {
+                        Text(
+                            text = "Бесплатных ИИ-сканов осталось: $freeScansLeft из $FREE_AI_SCANS_LIMIT",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                    }
                     Button(
-                        onClick = { },
+                        onClick = onTogglePro,
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(48.dp),
                         shape = RoundedCornerShape(16.dp)
                     ) {
-                        Text("Открыть PRO — 349 ₽", fontWeight = FontWeight.Bold)
+                        Text(
+                            text = if (isPro) "PRO активирован (нажми для теста Базы)" else "Открыть PRO — 349 ₽",
+                            fontWeight = FontWeight.Bold
+                        )
                     }
                 }
             }
