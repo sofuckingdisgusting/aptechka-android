@@ -25,7 +25,9 @@ data class Medicine(
     val tagsCsv: String = "",
     val photoPath: String? = null,
     val barcode: String = "",
-    val kitName: String = "Дом"
+    val kitName: String = "Дом",
+    val openedEpochDay: Long? = null,
+    val shelfLifeAfterOpenDays: Int? = null
 ) {
     val tags: List<String>
         get() = tagsCsv.split(",").map { it.trim() }.filter { it.isNotEmpty() }
@@ -36,12 +38,31 @@ data class Medicine(
     val expiryDate: LocalDate
         get() = LocalDate.ofEpochDay(expiryEpochDay)
 
+    val openedDaysLeft: Long?
+        get() {
+            val opened = openedEpochDay ?: return null
+            val lifeDays = shelfLifeAfterOpenDays ?: return null
+            val openExpiry = LocalDate.ofEpochDay(opened).plusDays(lifeDays.toLong())
+            return ChronoUnit.DAYS.between(LocalDate.now(), openExpiry)
+        }
+
     val expiryStatus: ExpiryStatus
         get() {
-            val daysLeft = ChronoUnit.DAYS.between(LocalDate.now(), expiryDate)
+            val baseDaysLeft = ChronoUnit.DAYS.between(LocalDate.now(), expiryDate)
+            val baseStatus = when {
+                baseDaysLeft < 0 -> ExpiryStatus.EXPIRED
+                baseDaysLeft <= 30 -> ExpiryStatus.EXPIRING_SOON
+                else -> ExpiryStatus.GOOD
+            }
+            val openLeft = openedDaysLeft ?: return baseStatus
+            val openStatus = when {
+                openLeft < 0 -> ExpiryStatus.EXPIRED
+                openLeft <= 5 -> ExpiryStatus.EXPIRING_SOON
+                else -> ExpiryStatus.GOOD
+            }
             return when {
-                daysLeft < 0 -> ExpiryStatus.EXPIRED
-                daysLeft <= 30 -> ExpiryStatus.EXPIRING_SOON
+                baseStatus == ExpiryStatus.EXPIRED || openStatus == ExpiryStatus.EXPIRED -> ExpiryStatus.EXPIRED
+                baseStatus == ExpiryStatus.EXPIRING_SOON || openStatus == ExpiryStatus.EXPIRING_SOON -> ExpiryStatus.EXPIRING_SOON
                 else -> ExpiryStatus.GOOD
             }
         }
@@ -49,6 +70,14 @@ data class Medicine(
     val formattedExpiry: String
         get() {
             val dateStr = expiryDate.format(DateTimeFormatter.ofPattern("MM.yyyy"))
+            val openLeft = openedDaysLeft
+            if (openLeft != null && openLeft <= 14) {
+                return if (openLeft < 0) {
+                    "Истёк после вскрытия"
+                } else {
+                    "После вскрытия: $openLeft дн."
+                }
+            }
             return when (expiryStatus) {
                 ExpiryStatus.EXPIRED -> "Просрочено ($dateStr)"
                 ExpiryStatus.EXPIRING_SOON -> "Истекает $dateStr"
@@ -82,7 +111,7 @@ fun sampleMedicines(): List<Medicine> {
         ),
         Medicine(
             name = "Смекта апельсин",
-            activeSubstance = "Смектит диоктаэдрический",
+            activeSubstance = "Диосмектит",
             dosageNote = "1 пакетик растворить в половине стакана воды",
             quantity = 6,
             unit = "пак.",
