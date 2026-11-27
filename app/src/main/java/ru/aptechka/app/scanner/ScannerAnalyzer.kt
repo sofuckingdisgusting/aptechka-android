@@ -10,7 +10,6 @@ import androidx.camera.core.ImageProxy
 import androidx.core.content.ContextCompat
 import com.google.mlkit.vision.barcode.BarcodeScanning
 import com.google.mlkit.vision.common.InputImage
-import com.google.mlkit.vision.text.Text
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import java.io.File
@@ -35,7 +34,7 @@ class MedicineFrameAnalyzer(
     @OptIn(ExperimentalGetImage::class)
     override fun analyze(imageProxy: ImageProxy) {
         val currentTimestamp = System.currentTimeMillis()
-        if (currentTimestamp - lastAnalyzedTimestamp < 650L) {
+        if (currentTimestamp - lastAnalyzedTimestamp < 750L) {
             imageProxy.close()
             return
         }
@@ -67,20 +66,20 @@ class MedicineFrameAnalyzer(
             .addOnCompleteListener {
                 textRecognizer.process(image)
                     .addOnSuccessListener { visionText ->
-                        val allLines = visionText.textBlocks.flatMap { it.lines }
-                        val lineTexts = allLines.map { it.text.trim() }.filter { it.length >= 3 }
+                        val lineTexts = visionText.textBlocks
+                            .flatMap { it.lines }
+                            .map { it.text.trim() }
+                            .filter { it.length >= 3 }
 
                         val textExpiry = gs1Expiry ?: extractExpiryDateFromLines(lineTexts)
-                        val title = extractBrandTitle(allLines)
-                        val dosage = extractDosageFromLines(lineTexts)
 
-                        if (detectedBarcode != null || textExpiry != null || title != null || dosage != null) {
+                        if (detectedBarcode != null || textExpiry != null) {
                             onResult(
                                 ScanDetectionResult(
                                     barcode = detectedBarcode,
                                     detectedExpiryDate = textExpiry,
-                                    detectedTitle = title,
-                                    detectedDosage = dosage
+                                    detectedTitle = null,
+                                    detectedDosage = null
                                 )
                             )
                         }
@@ -155,30 +154,6 @@ class MedicineFrameAnalyzer(
         }
 
         return foundDates.maxOrNull()
-    }
-
-    private fun extractDosageFromLines(lines: List<String>): String? {
-        val fullText = lines.joinToString(" ")
-        val regex = Regex("""\b(\d+(?:[.,]\d+)?\s*(?:мг|мл|г|мкг|ме|mg|ml|g))\b""", RegexOption.IGNORE_CASE)
-        return regex.find(fullText)?.groupValues?.get(1)
-    }
-
-    private fun extractBrandTitle(lines: List<Text.Line>): String? {
-        val stopWords = listOf(
-            "gtin", "exp", "mfg", "lot", "batch", "sn", "serial", "www", "http"
-        )
-
-        return lines
-            .sortedByDescending { it.boundingBox?.height() ?: 0 }
-            .map { it.text.trim() }
-            .firstOrNull { line ->
-                val lower = line.lowercase()
-                val lettersCount = line.count { it.isLetter() }
-                line.length in 3..35 &&
-                    lettersCount >= 3 &&
-                    lettersCount >= line.length / 2 &&
-                    stopWords.none { lower.contains(it) }
-            }
     }
 }
 
