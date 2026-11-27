@@ -25,15 +25,106 @@ data class AiMedicineData(
     val fromCache: Boolean = false
 )
 
+data class AnalogSuggestion(
+    val name: String,
+    val type: String,
+    val note: String
+)
+
+data class AnalogsResponse(
+    val activeSubstance: String,
+    val analogs: List<AnalogSuggestion>
+)
+
 sealed class GigaChatResult {
     data class Success(val data: AiMedicineData) : GigaChatResult()
     data class Error(val message: String) : GigaChatResult()
 }
 
+sealed class AnalogsResult {
+    data class Success(val data: AnalogsResponse) : AnalogsResult()
+    data class Error(val message: String) : AnalogsResult()
+}
+
 object GigaChatVisionService {
 
     // ВСТАВЬ СЮДА СВОЙ URL ИЗ SUPABASE (https://<твой-проект>.supabase.co/functions/v1/gigachat-scanner):
-    private const val SUPABASE_FUNCTION_URL = "https://zwaidooiqtjlccegcukd.supabase.co/functions/v1/gigachat-scanne"
+    private const val SUPABASE_FUNCTION_URL = "https://ВСТАВЬ_СВОЙ_ПРОЕКТ.supabase.co/functions/v1/gigachat-scanner"
+
+    suspend fun findAnalogs(
+        medicineName: String,
+        activeSubstance: String
+    ): AnalogsResult = withContext(Dispatchers.IO) {
+        if (SUPABASE_FUNCTION_URL.contains("ВСТАВЬ_СВОЙ_ПРОЕКТ")) {
+            return@withContext AnalogsResult.Error("Не указан URL функции Supabase")
+        }
+
+        try {
+            val requestPayload = JSONObject().apply {
+                put("mode", "analogs")
+                put("medicineName", medicineName)
+                put("activeSubstance", activeSubstance)
+            }.toString()
+
+            val conn = (URL(SUPABASE_FUNCTION_URL).openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                doOutput = true
+                connectTimeout = 15_000
+                readTimeout = 25_000
+                setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                setRequestProperty("Accept", "application/json")
+            }
+
+            try {
+                conn.outputStream.use { it.write(requestPayload.toByteArray(Charsets.UTF_8)) }
+                val code = conn.responseCode
+                val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+                val body = stream?.bufferedReader()?.use { it.readText() } ?: ""
+
+                val start = body.indexOf('{')
+                val end = body.lastIndexOf('}')
+                if (start == -1 || end <= start) {
+                    return@withContext AnalogsResult.Error("Не удалось разобрать ответ сервера")
+                }
+
+                val json = JSONObject(body.substring(start, end + 1))
+                val errorMsg = json.optString("error")
+                if (errorMsg.isNotBlank()) {
+                    return@withContext AnalogsResult.Error(errorMsg)
+                }
+
+                val resolvedSubstance = json.optString("activeSubstance").ifBlank { activeSubstance }
+                val arr = json.optJSONArray("analogs")
+                val list = buildList {
+                    if (arr != null) {
+                        for (i in 0 until arr.length()) {
+                            val item = arr.optJSONObject(i) ?: continue
+                            val itemName = item.optString("name").trim()
+                            if (itemName.isNotBlank()) {
+                                add(
+                                    AnalogSuggestion(
+                                        name = itemName,
+                                        type = item.optString("type").ifBlank { "Аналог" },
+                                        note = item.optString("note").trim()
+                                    )
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (list.isEmpty()) {
+                    AnalogsResult.Error("Аналоги не найдены")
+                } else {
+                    AnalogsResult.Success(AnalogsResponse(resolvedSubstance, list))
+                }
+            } finally {
+                conn.disconnect()
+            }
+        } catch (e: Exception) {
+            AnalogsResult.Error("Ошибка сети: ${e.localizedMessage ?: "нет соединения"}")
+        }
+    }
 
     suspend fun analyzeMedicinePhoto(
         photoPath: String,
@@ -145,7 +236,6 @@ object GigaChatVisionService {
 
         val maxSide = 1024
 
-        // 1. Читаем только размеры без загрузки 48 Мп в оперативную память
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeFile(photoPath, bounds)
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
