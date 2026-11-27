@@ -1,12 +1,18 @@
 package ru.aptechka.app
 
+import android.Manifest
 import android.content.Context
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -41,8 +47,9 @@ import java.io.File
 import java.time.LocalDate
 import java.time.YearMonth
 import java.time.format.DateTimeFormatter
+import java.util.UUID
 
-private const val FREE_AI_SCANS_LIMIT = 10
+private const val FREE_AI_SCANS_LIMIT = 5
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -78,17 +85,58 @@ fun AptechkaApp(
     val intakeDao = remember { db.intakeDao() }
     val scope = rememberCoroutineScope()
 
+    val deviceId = remember {
+        prefs.getString("device_uuid", null) ?: UUID.randomUUID().toString().also {
+            prefs.edit().putString("device_uuid", it).apply()
+        }
+    }
+
     val medicines by medicineDao.getAllMedicines().collectAsState(initial = emptyList())
     val intakeItems by intakeDao.getAllIntake().collectAsState(initial = emptyList())
 
     var isPro by remember { mutableStateOf(prefs.getBoolean("is_pro", false)) }
     var aiScansUsed by remember { mutableIntStateOf(prefs.getInt("ai_scans_used", 0)) }
+    var notificationsEnabled by remember {
+        mutableStateOf(prefs.getBoolean("expiry_notifications_enabled", true))
+    }
 
+    val notifPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted && medicines.isNotEmpty()) {
+            ExpiryNotificationHelper.checkAndNotifyExpiringMedicines(context, medicines)
+        }
+    }
+
+    // Первичное наполнение демо-аптечки и запрос разрешения на уведомления
     LaunchedEffect(Unit) {
         if (!prefs.getBoolean("db_seeded", false)) {
             medicineDao.insertAll(sampleMedicines())
             intakeDao.insertAll(sampleIntakeItems())
             prefs.edit().putBoolean("db_seeded", true).apply()
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+
+    // Ежедневный автосброс статуса «Принято» при наступлении нового календарного дня
+    LaunchedEffect(intakeItems) {
+        if (intakeItems.isEmpty()) return@LaunchedEffect
+        val todayEpoch = LocalDate.now().toEpochDay()
+        val lastResetDay = prefs.getLong("last_intake_reset_day", 0L)
+        if (lastResetDay != todayEpoch) {
+            intakeItems.filter { it.taken }.forEach { item ->
+                intakeDao.update(item.copy(taken = false))
+            }
+            prefs.edit().putLong("last_intake_reset_day", todayEpoch).apply()
+        }
+    }
+
+    // Проверка истекающих сроков годности
+    LaunchedEffect(medicines, notificationsEnabled) {
+        if (medicines.isNotEmpty() && notificationsEnabled) {
+            ExpiryNotificationHelper.checkAndNotifyExpiringMedicines(context, medicines)
         }
     }
 
@@ -183,6 +231,14 @@ fun AptechkaApp(
                 2 -> ProAndSettingsScreen(
                     isPro = isPro,
                     freeScansLeft = (FREE_AI_SCANS_LIMIT - aiScansUsed).coerceAtLeast(0),
+                    notificationsEnabled = notificationsEnabled,
+                    onToggleNotifications = { enabled ->
+                        notificationsEnabled = enabled
+                        prefs.edit().putBoolean("expiry_notifications_enabled", enabled).apply()
+                        if (enabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        }
+                    },
                     themeOverride = themeOverride,
                     onThemeChange = onThemeChange,
                     onTogglePro = {
@@ -242,6 +298,7 @@ fun AptechkaApp(
         ) {
             AddMedicineSheet(
                 existingMedicines = medicines,
+                deviceId = deviceId,
                 isPro = isPro,
                 freeScansLeft = (FREE_AI_SCANS_LIMIT - aiScansUsed).coerceAtLeast(0),
                 onAiScanConsumed = {
@@ -274,7 +331,7 @@ fun KitScreen(
 ) {
     var searchQuery by remember { mutableStateOf("") }
     var selectedFilter by remember { mutableStateOf("Все") }
-    val filters = listOf("Все", "Скоро истекает", "Просрочено", "Боль", "Температура", "Простуда", "ЖКТ")
+    val filters = listOf("Все", "Скоро истекает", "Просрочено", "Боль", "Температура", "Простуда", "ЖКТ", "Аллергия")
 
     val filteredMedicines = remember(medicines, searchQuery, selectedFilter) {
         medicines.filter { med ->
@@ -589,7 +646,11 @@ fun MedicineDetailsSheet(
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
 
-        if (medicine.activeSubstance.isNotBlank()) {
+        // Скрываем дубль, если торговое название уже совпадает с действующим веществом (напр. «Ибупрофен Велфарм»)
+        val showSubstance = medicine.activeSubstance.isNotBlank() &&
+            !medicine.name.contains(medicine.activeSubstance, ignoreCase = true)
+
+        if (showSubstance) {
             Text(
                 text = "Действующее вещество: ${medicine.activeSubstance}",
                 style = MaterialTheme.typography.bodyMedium,
@@ -666,6 +727,7 @@ fun MedicineDetailsSheet(
 @Composable
 fun AddMedicineSheet(
     existingMedicines: List<Medicine>,
+    deviceId: String,
     isPro: Boolean,
     freeScansLeft: Int,
     onAiScanConsumed: () -> Unit,
@@ -680,22 +742,33 @@ fun AddMedicineSheet(
     var nameResolvedFromDb by remember { mutableStateOf(false) }
     var dosageNote by remember { mutableStateOf("") }
     var quantityText by remember { mutableStateOf("10") }
-    var unit by remember { mutableStateOf("шт.") }
+    var unit by remember { mutableStateOf("таб.") }
     var expiryDate by remember { mutableStateOf(LocalDate.now().plusMonths(12)) }
     var expiryDetected by remember { mutableStateOf(false) }
     var photoPath by remember { mutableStateOf<String?>(null) }
+    var wasSaved by remember { mutableStateOf(false) }
     var barcode by remember { mutableStateOf("") }
     var hasScannedData by remember { mutableStateOf(false) }
 
     var isAiAnalyzing by remember { mutableStateOf(false) }
     var aiStatusMessage by remember { mutableStateOf<String?>(null) }
 
+    val availableUnits = listOf("таб.", "капс.", "шт.", "мл", "пак.")
     val availableTags = listOf("Боль", "Температура", "Простуда", "ЖКТ", "Аллергия")
     var selectedTags by remember { mutableStateOf(setOf<String>()) }
 
     val canUseAi = isPro || freeScansLeft > 0
 
-    fun runAiRecognition(path: String) {
+    // Удаляем временный файл фото, если карточку закрыли без сохранения
+    DisposableEffect(Unit) {
+        onDispose {
+            if (!wasSaved) {
+                photoPath?.let { path -> runCatching { File(path).delete() } }
+            }
+        }
+    }
+
+    fun runAiRecognition(path: String, skipCache: Boolean = false) {
         if (!canUseAi) {
             aiStatusMessage = "Бесплатные ИИ-сканы закончились. Введи данные вручную или открой PRO"
             return
@@ -703,10 +776,19 @@ fun AddMedicineSheet(
         scope.launch {
             isAiAnalyzing = true
             aiStatusMessage = "ИИ изучает упаковку..."
-            when (val res = GigaChatVisionService.analyzeMedicinePhoto(path)) {
+            when (
+                val res = GigaChatVisionService.analyzeMedicinePhoto(
+                    photoPath = path,
+                    barcode = barcode,
+                    deviceId = deviceId,
+                    skipCache = skipCache
+                )
+            ) {
                 is GigaChatResult.Success -> {
-                    onAiScanConsumed()
                     val data = res.data
+                    if (!data.fromCache) {
+                        onAiScanConsumed()
+                    }
                     name = data.name
                     nameResolvedFromDb = true
                     if (data.activeSubstance.isNotBlank()) {
@@ -732,7 +814,11 @@ fun AddMedicineSheet(
                     if (data.tags.isNotEmpty()) {
                         selectedTags = data.tags.toSet()
                     }
-                    aiStatusMessage = "Упаковка распознана ✓"
+                    aiStatusMessage = if (data.fromCache) {
+                        "Найдено в общей базе ✓ (попытка не списана)"
+                    } else {
+                        "Упаковка распознана ✓"
+                    }
                 }
                 is GigaChatResult.Error -> {
                     aiStatusMessage = res.message
@@ -743,7 +829,7 @@ fun AddMedicineSheet(
     }
 
     LaunchedEffect(barcode) {
-        if (barcode.isBlank()) return@LaunchedEffect
+        if (barcode.isBlank() || isAiAnalyzing || nameResolvedFromDb) return@LaunchedEffect
 
         val knownLocal = existingMedicines.firstOrNull { it.barcode == barcode }
         if (knownLocal != null) {
@@ -758,7 +844,7 @@ fun AddMedicineSheet(
         }
 
         val remote = BarcodeLookupService.lookupByBarcode(barcode)
-        if (remote != null && !nameManuallyEdited && !nameResolvedFromDb) {
+        if (remote != null && !nameManuallyEdited && !nameResolvedFromDb && !isAiAnalyzing) {
             name = remote.title
             nameResolvedFromDb = true
         }
@@ -786,20 +872,17 @@ fun AddMedicineSheet(
                     expiryDate = result.detectedExpiryDate
                     expiryDetected = true
                 }
-                if (result.detectedTitle != null && !nameManuallyEdited && !nameResolvedFromDb) {
-                    name = result.detectedTitle
-                }
-                if (result.detectedDosage != null && dosageNote.isBlank()) {
-                    dosageNote = "Дозировка: ${result.detectedDosage}"
-                }
             },
             onPhotoCaptured = { savedPath ->
+                // Удаляем предыдущий дубль при пересъёмке
+                photoPath?.takeIf { it != savedPath }?.let { old ->
+                    runCatching { File(old).delete() }
+                }
                 photoPath = savedPath
                 runAiRecognition(savedPath)
             }
         )
 
-        // Статус ИИ-распознавания и остаток бесплатных попыток
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
@@ -840,10 +923,10 @@ fun AddMedicineSheet(
                 )
                 if (!isAiAnalyzing && photoPath != null && canUseAi) {
                     IconButton(
-                        onClick = { photoPath?.let { runAiRecognition(it) } },
+                        onClick = { photoPath?.let { runAiRecognition(it, skipCache = true) } },
                         modifier = Modifier.size(28.dp)
                     ) {
-                        Icon(Icons.Rounded.Refresh, contentDescription = "Повторить ИИ", modifier = Modifier.size(18.dp))
+                        Icon(Icons.Rounded.Refresh, contentDescription = "Перераспознать", modifier = Modifier.size(18.dp))
                     }
                 }
             }
@@ -864,7 +947,7 @@ fun AddMedicineSheet(
                         nameManuallyEdited = false
                         nameResolvedFromDb = false
                     }) {
-                        Icon(Icons.Rounded.Refresh, contentDescription = "Очистить")
+                        Icon(Icons.Rounded.Close, contentDescription = "Очистить")
                     }
                 }
             },
@@ -876,42 +959,73 @@ fun AddMedicineSheet(
             value = dosageNote,
             onValueChange = { dosageNote = it },
             modifier = Modifier.fillMaxWidth(),
-            label = { Text("Заметка по дозировке") },
-            placeholder = { Text("Например: 1 таб. 2 раза в день после еды") },
+            label = { Text("Как принимать") },
+            placeholder = { Text("Например: По 1 таб. 2 раза в день после еды") },
             shape = RoundedCornerShape(16.dp)
         )
+
+        // Выбор единицы измерения
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            items(availableUnits) { itemUnit ->
+                FilterChip(
+                    selected = unit == itemUnit,
+                    onClick = { unit = itemUnit },
+                    label = { Text(itemUnit) },
+                    shape = RoundedCornerShape(10.dp)
+                )
+            }
+        }
 
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalAlignment = Alignment.CenterVertically
+            verticalAlignment = Alignment.Top
         ) {
             OutlinedTextField(
                 value = quantityText,
                 onValueChange = { quantityText = it.filter { ch -> ch.isDigit() } },
-                modifier = Modifier.weight(0.9f),
+                modifier = Modifier.weight(0.85f),
                 label = { Text("Остаток ($unit)") },
                 singleLine = true,
                 shape = RoundedCornerShape(16.dp)
             )
-            OutlinedTextField(
-                value = expiryDate.format(DateTimeFormatter.ofPattern("MM.yyyy")),
-                onValueChange = {},
-                readOnly = true,
-                modifier = Modifier.weight(1.1f),
-                label = { Text("Срок годности") },
-                leadingIcon = {
-                    IconButton(onClick = { expiryDate = expiryDate.minusMonths(1) }) {
-                        Icon(Icons.Rounded.Remove, contentDescription = "Минус месяц")
-                    }
-                },
-                trailingIcon = {
-                    IconButton(onClick = { expiryDate = expiryDate.plusMonths(3) }) {
-                        Icon(Icons.Rounded.Add, contentDescription = "Плюс 3 месяца")
-                    }
-                },
-                shape = RoundedCornerShape(16.dp)
-            )
+            Column(modifier = Modifier.weight(1.15f)) {
+                OutlinedTextField(
+                    value = expiryDate.format(DateTimeFormatter.ofPattern("MM.yyyy")),
+                    onValueChange = {},
+                    readOnly = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("Годен до") },
+                    leadingIcon = {
+                        IconButton(onClick = {
+                            expiryDate = expiryDate.minusMonths(1)
+                            expiryDetected = true
+                        }) {
+                            Icon(Icons.Rounded.Remove, contentDescription = "Минус 1 месяц")
+                        }
+                    },
+                    trailingIcon = {
+                        IconButton(onClick = {
+                            expiryDate = expiryDate.plusMonths(1)
+                            expiryDetected = true
+                        }) {
+                            Icon(Icons.Rounded.Add, contentDescription = "Плюс 1 месяц")
+                        }
+                    },
+                    shape = RoundedCornerShape(16.dp)
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = if (expiryDetected) "✓ Срок подтверждён" else "Проверь дату на торце пачки",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (expiryDetected) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    modifier = Modifier.padding(start = 6.dp)
+                )
+            }
         }
 
         FlowRow(
@@ -934,6 +1048,7 @@ fun AddMedicineSheet(
         Button(
             onClick = {
                 if (name.isNotBlank()) {
+                    wasSaved = true
                     onSave(
                         Medicine(
                             name = name.trim(),
@@ -995,6 +1110,27 @@ fun IntakeScreen(
             }
         }
 
+        if (selectedDay != "Сегодня") {
+            item {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
+                ) {
+                    Text(
+                        text = if (selectedDay == "Завтра") {
+                            "План приёма на завтра (отметка станет доступна завтра)"
+                        } else {
+                            "Ежедневный график приёма за вчерашний день"
+                        },
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+
         if (items.isEmpty()) {
             item {
                 Surface(
@@ -1018,10 +1154,13 @@ fun IntakeScreen(
             }
         } else {
             items(items, key = { it.id }) { item ->
+                val isToday = selectedDay == "Сегодня"
+                val displayTaken = if (isToday) item.taken else (selectedDay == "Вчера")
+
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(22.dp),
-                    color = if (item.taken) {
+                    color = if (displayTaken) {
                         MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
                     } else {
                         MaterialTheme.colorScheme.surface
@@ -1053,29 +1192,43 @@ fun IntakeScreen(
                             )
                         }
 
-                        FilledTonalButton(
-                            onClick = { onToggleTaken(item) },
-                            shape = RoundedCornerShape(14.dp),
-                            colors = ButtonDefaults.filledTonalButtonColors(
-                                containerColor = if (item.taken) {
-                                    MaterialTheme.colorScheme.primary
-                                } else {
-                                    MaterialTheme.colorScheme.surfaceVariant
-                                },
-                                contentColor = if (item.taken) {
-                                    MaterialTheme.colorScheme.onPrimary
-                                } else {
-                                    MaterialTheme.colorScheme.onSurface
-                                }
-                            )
-                        ) {
-                            Icon(
-                                imageVector = if (item.taken) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(if (item.taken) "Принято" else "Выпить")
+                        if (isToday) {
+                            FilledTonalButton(
+                                onClick = { onToggleTaken(item) },
+                                shape = RoundedCornerShape(14.dp),
+                                colors = ButtonDefaults.filledTonalButtonColors(
+                                    containerColor = if (item.taken) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.surfaceVariant
+                                    },
+                                    contentColor = if (item.taken) {
+                                        MaterialTheme.colorScheme.onPrimary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurface
+                                    }
+                                )
+                            ) {
+                                Icon(
+                                    imageVector = if (item.taken) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(if (item.taken) "Принято" else "Выпить")
+                            }
+                        } else {
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant
+                            ) {
+                                Text(
+                                    text = if (selectedDay == "Завтра") "По плану" else "Завершён",
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                         }
 
                         IconButton(onClick = { onDeleteIntake(item) }) {
@@ -1092,14 +1245,45 @@ fun IntakeScreen(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun ProAndSettingsScreen(
     isPro: Boolean,
     freeScansLeft: Int,
+    notificationsEnabled: Boolean,
+    onToggleNotifications: (Boolean) -> Unit,
     themeOverride: Boolean?,
     onThemeChange: (Boolean?) -> Unit,
     onTogglePro: () -> Unit
 ) {
+    var showPaywallNotice by remember { mutableStateOf(false) }
+
+    if (showPaywallNotice) {
+        AlertDialog(
+            onDismissRequest = { showPaywallNotice = false },
+            title = { Text("Аптечка PRO") },
+            text = {
+                Text(
+                    "Оплата через RuStore Pay подключается на финальном этапе публикации. " +
+                        "Для проверки безлимитного режима нажми «Активировать демо-PRO»."
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    onTogglePro()
+                    showPaywallNotice = false
+                }) {
+                    Text("Активировать демо-PRO")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showPaywallNotice = false }) {
+                    Text("Закрыть")
+                }
+            }
+        )
+    }
+
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
@@ -1127,7 +1311,11 @@ fun ProAndSettingsScreen(
                         text = if (isPro) "Аптечка PRO активна ✓" else "Аптечка PRO навсегда",
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.combinedClickable(
+                            onClick = {},
+                            onLongClick = onTogglePro
+                        )
                     )
                     Text(
                         text = "• Безлимитное ИИ-распознавание лекарств по фото\n" +
@@ -1146,17 +1334,54 @@ fun ProAndSettingsScreen(
                         )
                     }
                     Button(
-                        onClick = onTogglePro,
+                        onClick = { if (!isPro) showPaywallNotice = true },
+                        enabled = !isPro,
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(48.dp),
                         shape = RoundedCornerShape(16.dp)
                     ) {
                         Text(
-                            text = if (isPro) "PRO активирован (нажми для теста Базы)" else "Открыть PRO — 349 ₽",
+                            text = if (isPro) "Все PRO-функции открыты" else "Открыть PRO навсегда — 349 ₽",
                             fontWeight = FontWeight.Bold
                         )
                     }
+                }
+            }
+        }
+
+        item {
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(22.dp),
+                color = MaterialTheme.colorScheme.surface
+            ) {
+                Row(
+                    modifier = Modifier.padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(46.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.surfaceVariant),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.Rounded.NotificationsActive, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                    }
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Контроль сроков годности", fontWeight = FontWeight.SemiBold)
+                        Text(
+                            "Напоминать за 30 дней до истечения срока",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = notificationsEnabled,
+                        onCheckedChange = onToggleNotifications
+                    )
                 }
             }
         }
