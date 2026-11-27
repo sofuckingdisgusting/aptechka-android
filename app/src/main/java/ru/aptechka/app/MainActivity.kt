@@ -87,6 +87,7 @@ import java.util.Locale
 import java.util.UUID
 
 private const val FREE_AI_SCANS_LIMIT = 5
+private const val LOW_STOCK_THRESHOLD = 3
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -237,14 +238,14 @@ fun AptechkaApp(
         medicines.filter { it.kitName.equals(activeKit, ignoreCase = true) }
     }
 
-    // Позиции для авто-списка покупок по всем аптечкам
     val shoppingCandidates = remember(medicines) {
-        medicines.filter { it.quantity <= 2 || it.expiryStatus != ExpiryStatus.GOOD }
+        medicines.filter { it.quantity <= LOW_STOCK_THRESHOLD || it.expiryStatus != ExpiryStatus.GOOD }
     }
 
     if (showCreateKitDialog) {
         CreateKitDialog(
             isPro = isPro,
+            isDarkTheme = isDarkTheme,
             existingKits = kits,
             onDismiss = { showCreateKitDialog = false },
             onOpenPro = {
@@ -627,7 +628,7 @@ private fun ShoppingListSheet(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Column {
+            Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = "Авто-список покупок",
                     style = MaterialTheme.typography.headlineSmall,
@@ -639,6 +640,7 @@ private fun ShoppingListSheet(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
+            Spacer(modifier = Modifier.width(8.dp))
             Surface(
                 shape = RoundedCornerShape(10.dp),
                 color = AmberPrimary
@@ -666,7 +668,7 @@ private fun ShoppingListSheet(
                     Text("Все запасы в норме ✓", fontWeight = FontWeight.Bold)
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = "Когда лекарств останется ≤ 2 шт. или истечёт срок годности, они появятся здесь автоматически",
+                        text = "Когда лекарств останется ≤ $LOW_STOCK_THRESHOLD ед. или истечёт срок годности, они появятся здесь автоматически",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -677,7 +679,7 @@ private fun ShoppingListSheet(
                 val reason = when {
                     med.expiryStatus == ExpiryStatus.EXPIRED -> "Истёк срок годности (${med.kitName})"
                     med.expiryStatus == ExpiryStatus.EXPIRING_SOON -> "Скоро истекает срок (${med.kitName})"
-                    else -> "Осталось ${med.quantity} ${med.unit} (${med.kitName})"
+                    else -> "Заканчивается: ${med.quantity} ${med.unit} (${med.kitName})"
                 }
                 Surface(
                     modifier = Modifier
@@ -746,7 +748,13 @@ private fun ShoppingListSheet(
                 modifier = Modifier.weight(1f),
                 placeholder = { Text("Добавить в список...") },
                 singleLine = true,
-                shape = RoundedCornerShape(14.dp)
+                shape = RoundedCornerShape(14.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedContainerColor = MaterialTheme.colorScheme.background,
+                    unfocusedContainerColor = MaterialTheme.colorScheme.background,
+                    focusedBorderColor = AmberPrimary,
+                    unfocusedBorderColor = MaterialTheme.colorScheme.outline
+                )
             )
             Surface(
                 onClick = {
@@ -797,6 +805,7 @@ private fun ShoppingListSheet(
 @Composable
 private fun CreateKitDialog(
     isPro: Boolean,
+    isDarkTheme: Boolean,
     existingKits: List<String>,
     onDismiss: () -> Unit,
     onOpenPro: () -> Unit,
@@ -808,10 +817,15 @@ private fun CreateKitDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surface,
+        titleContentColor = MaterialTheme.colorScheme.onSurface,
+        textContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+        shape = RoundedCornerShape(24.dp),
         title = {
             Text(
                 text = if (isPro) "Новая аптечка" else "Несколько аптечек в PRO",
-                fontWeight = FontWeight.Bold
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurface
             )
         },
         text = {
@@ -833,18 +847,32 @@ private fun CreateKitDialog(
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             presets.take(3).forEach { preset ->
+                                val selected = kitTitle == preset
                                 Surface(
                                     onClick = { kitTitle = preset },
                                     shape = RoundedCornerShape(10.dp),
-                                    color = if (kitTitle == preset) AmberPrimary else MaterialTheme.colorScheme.surfaceVariant
+                                    color = if (selected) {
+                                        AmberPrimary
+                                    } else {
+                                        MaterialTheme.colorScheme.background
+                                    },
+                                    border = BorderStroke(
+                                        width = 1.dp,
+                                        color = if (selected) AmberPrimary else MaterialTheme.colorScheme.outline
+                                    ),
+                                    modifier = Modifier.height(34.dp)
                                 ) {
-                                    Text(
-                                        text = preset,
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = if (kitTitle == preset) ObsidianInk else MaterialTheme.colorScheme.onSurface
-                                    )
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier.padding(horizontal = 11.dp)
+                                    ) {
+                                        Text(
+                                            text = preset,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = if (selected) ObsidianInk else MaterialTheme.colorScheme.onSurface
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -856,20 +884,43 @@ private fun CreateKitDialog(
                         label = { Text("Название аптечки") },
                         placeholder = { Text("Например: Дача") },
                         shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedContainerColor = MaterialTheme.colorScheme.background,
+                            unfocusedContainerColor = MaterialTheme.colorScheme.background,
+                            focusedBorderColor = if (isDarkTheme) AmberPrimary else ObsidianInk,
+                            unfocusedBorderColor = MaterialTheme.colorScheme.outline,
+                            focusedLabelColor = if (isDarkTheme) AmberPrimary else ObsidianInk,
+                            unfocusedLabelColor = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     )
                 }
             }
         },
         confirmButton = {
             if (!isPro) {
-                TextButton(onClick = onOpenPro) {
+                Button(
+                    onClick = onOpenPro,
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = AmberPrimary,
+                        contentColor = ObsidianInk
+                    )
+                ) {
                     Text("Перейти к PRO", fontWeight = FontWeight.Bold)
                 }
             } else {
-                TextButton(
+                val canCreate = kitTitle.trim().isNotEmpty()
+                Button(
                     onClick = { onCreateKit(kitTitle) },
-                    enabled = kitTitle.trim().isNotEmpty()
+                    enabled = canCreate,
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = AmberPrimary,
+                        contentColor = ObsidianInk,
+                        disabledContainerColor = MaterialTheme.colorScheme.surfaceVariant,
+                        disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 ) {
                     Text("Создать", fontWeight = FontWeight.Bold)
                 }
@@ -877,7 +928,11 @@ private fun CreateKitDialog(
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {
-                Text("Отмена")
+                Text(
+                    text = "Отмена",
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
         }
     )
@@ -1032,10 +1087,21 @@ fun KitScreen(
 ) {
     var searchQuery by remember { mutableStateOf("") }
     var selectedFilter by remember { mutableStateOf("Все") }
-    val filters = listOf("Все", "Скоро истекает", "Просрочено", "Боль", "Температура", "Простуда", "ЖКТ", "Аллергия")
+    val filters = listOf(
+        "Все",
+        "Заканчиваются",
+        "Скоро истекает",
+        "Просрочено",
+        "Боль",
+        "Температура",
+        "Простуда",
+        "ЖКТ",
+        "Аллергия"
+    )
 
     val goodCount = remember(medicines) { medicines.count { it.expiryStatus == ExpiryStatus.GOOD } }
     val attentionCount = remember(medicines) { medicines.count { it.expiryStatus != ExpiryStatus.GOOD } }
+    val lowStockCount = remember(medicines) { medicines.count { it.quantity <= LOW_STOCK_THRESHOLD } }
     val freshPercent = if (medicines.isNotEmpty()) (goodCount * 100) / medicines.size else 100
 
     val filteredMedicines = remember(medicines, searchQuery, selectedFilter) {
@@ -1048,6 +1114,7 @@ fun KitScreen(
 
             val matchesFilter = when (selectedFilter) {
                 "Все" -> true
+                "Заканчиваются" -> med.quantity <= LOW_STOCK_THRESHOLD
                 "Скоро истекает" -> med.expiryStatus == ExpiryStatus.EXPIRING_SOON
                 "Просрочено" -> med.expiryStatus == ExpiryStatus.EXPIRED
                 else -> med.tags.any { it.equals(selectedFilter, ignoreCase = true) }
@@ -1076,13 +1143,15 @@ fun KitScreen(
                             color = MaterialTheme.colorScheme.onBackground
                         )
                         Text(
-                            text = "В наличии: ${medicines.size} поз. • Требуют внимания: $attentionCount",
+                            text = "В наличии: ${medicines.size} • Заканчивается: $lowStockCount • Срок: $attentionCount",
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
+                    Spacer(modifier = Modifier.width(8.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        // Кнопка авто-списка покупок
                         Surface(
                             onClick = onOpenShoppingList,
                             shape = RoundedCornerShape(14.dp),
@@ -1130,6 +1199,7 @@ fun KitScreen(
                     }
                 }
 
+                // Плашки переключения аптечек единой высоты 34.dp
                 LazyRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
@@ -1144,10 +1214,11 @@ fun KitScreen(
                                 BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
                             } else {
                                 null
-                            }
+                            },
+                            modifier = Modifier.height(34.dp)
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 13.dp, vertical = 7.dp),
+                                modifier = Modifier.padding(horizontal = 13.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(5.dp)
                             ) {
@@ -1170,10 +1241,12 @@ fun KitScreen(
                         Surface(
                             onClick = onAddKitClick,
                             shape = RoundedCornerShape(11.dp),
-                            color = MaterialTheme.colorScheme.surfaceVariant
+                            color = MaterialTheme.colorScheme.surfaceVariant,
+                            border = if (!isDarkTheme) BorderStroke(1.dp, MaterialTheme.colorScheme.outline) else null,
+                            modifier = Modifier.height(34.dp)
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
+                                modifier = Modifier.padding(horizontal = 12.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
@@ -1181,7 +1254,7 @@ fun KitScreen(
                                     imageVector = Icons.Rounded.Add,
                                     contentDescription = "Добавить аптечку",
                                     tint = if (isDarkTheme) AmberPrimary else ObsidianInk,
-                                    modifier = Modifier.size(16.dp)
+                                    modifier = Modifier.size(15.dp)
                                 )
                                 Text(
                                     text = "Аптечка",
@@ -1198,20 +1271,27 @@ fun KitScreen(
 
         item {
             val prepWord = pluralizeRu(medicines.size, "препарат", "препарата", "препаратов")
+            val heroSubtitle = when {
+                lowStockCount > 0 && attentionCount > 0 ->
+                    "Заканчивается: $lowStockCount • Истекает срок: $attentionCount • Нажми для проверки"
+                lowStockCount > 0 ->
+                    "Заканчивается препаратов: $lowStockCount (≤ $LOW_STOCK_THRESHOLD ед.) • Нажми, чтобы посмотреть"
+                attentionCount > 0 ->
+                    "Истекает или просрочено: $attentionCount • Нажми, чтобы проверить"
+                else ->
+                    "Все сроки и запасы в порядке • Сканер ИИ готов"
+            }
             AmberHeroProgressCard(
                 eyebrow = "Аптечка «$activeKit»",
                 title = "${medicines.size} $prepWord",
-                subtitle = if (attentionCount > 0) {
-                    "Истекает или просрочено: $attentionCount • Нажми, чтобы проверить"
-                } else {
-                    "Все сроки годности в порядке • Сканер ИИ готов"
-                },
+                subtitle = heroSubtitle,
                 percent = freshPercent,
                 onClick = {
-                    selectedFilter = if (attentionCount > 0 && selectedFilter == "Все") {
-                        "Скоро истекает"
-                    } else {
-                        "Все"
+                    selectedFilter = when {
+                        selectedFilter != "Все" -> "Все"
+                        lowStockCount > 0 -> "Заканчиваются"
+                        attentionCount > 0 -> "Скоро истекает"
+                        else -> "Все"
                     }
                 }
             )
@@ -1258,6 +1338,11 @@ fun KitScreen(
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(filters) { filter ->
                     val active = selectedFilter == filter
+                    val labelText = if (filter == "Заканчиваются" && lowStockCount > 0) {
+                        "Заканчиваются ($lowStockCount)"
+                    } else {
+                        filter
+                    }
                     Surface(
                         onClick = { selectedFilter = filter },
                         shape = RoundedCornerShape(10.dp),
@@ -1269,7 +1354,7 @@ fun KitScreen(
                         }
                     ) {
                         Text(
-                            text = filter,
+                            text = labelText,
                             modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
@@ -1321,7 +1406,11 @@ fun KitScreen(
                         )
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
-                            text = "Нажми «+ Сканировать пачку», чтобы добавить лекарство",
+                            text = if (selectedFilter == "Заканчиваются") {
+                                "Все лекарства в достаточном количестве"
+                            } else {
+                                "Нажми «+ Сканировать пачку», чтобы добавить лекарство"
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -1348,6 +1437,7 @@ fun MedicineCard(
     onDecrement: () -> Unit,
     onClick: () -> Unit
 ) {
+    val isLowStock = medicine.quantity <= LOW_STOCK_THRESHOLD
     val expiryColor = when (medicine.expiryStatus) {
         ExpiryStatus.GOOD -> MaterialTheme.colorScheme.onSurfaceVariant
         ExpiryStatus.EXPIRING_SOON -> if (isDarkTheme) WarningDark else WarningLight
@@ -1360,8 +1450,9 @@ fun MedicineCard(
         animationSpec = tween(durationMillis = 350, easing = FastOutSlowInEasing),
         label = "stockBarAnim"
     )
-    val barColor = when (medicine.expiryStatus) {
-        ExpiryStatus.EXPIRED -> if (isDarkTheme) ErrorDark else ErrorLight
+    val barColor = when {
+        medicine.expiryStatus == ExpiryStatus.EXPIRED -> if (isDarkTheme) ErrorDark else ErrorLight
+        isLowStock -> if (isDarkTheme) WarningDark else WarningLight
         else -> AmberPrimary
     }
 
@@ -1425,7 +1516,11 @@ fun MedicineCard(
                         text = "${medicine.quantity} ${medicine.unit}",
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.Bold,
-                        color = if (isDarkTheme) AmberPrimary else ObsidianInk
+                        color = when {
+                            isLowStock -> if (isDarkTheme) ErrorDark else ErrorLight
+                            isDarkTheme -> AmberPrimary
+                            else -> ObsidianInk
+                        }
                     )
                 }
 
@@ -1536,7 +1631,6 @@ fun MedicineDetailsSheet(
     val scope = rememberCoroutineScope()
     var showCameraDialog by remember { mutableStateOf(false) }
 
-    // Поиск аналогов по составу
     var isLoadingAnalogs by remember { mutableStateOf(false) }
     var aiAnalogs by remember { mutableStateOf<List<AnalogSuggestion>>(emptyList()) }
     var analogsError by remember { mutableStateOf<String?>(null) }
@@ -1748,7 +1842,6 @@ fun MedicineDetailsSheet(
             }
         }
 
-        // Блок PRO: Поиск аналогов по составу (в ваших аптечках + в аптеках через ИИ)
         Surface(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(16.dp),
@@ -2014,24 +2107,36 @@ fun CourseSetupSheet(
 
         AlertDialog(
             onDismissRequest = { editingSlotIndex = null },
-            title = { Text("Время приёма №${idx + 1}") },
+            containerColor = MaterialTheme.colorScheme.surface,
+            title = { Text("Время приёма №${idx + 1}", fontWeight = FontWeight.Bold) },
             text = {
                 Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                     TimePicker(state = pickerState)
                 }
             },
             confirmButton = {
-                TextButton(onClick = {
-                    val formatted = String.format(Locale.US, "%02d:%02d", pickerState.hour, pickerState.minute)
-                    timeSlots = timeSlots.mapIndexed { i, old -> if (i == idx) formatted else old }.sorted()
-                    editingSlotIndex = null
-                }) {
+                Button(
+                    onClick = {
+                        val formatted = String.format(Locale.US, "%02d:%02d", pickerState.hour, pickerState.minute)
+                        timeSlots = timeSlots.mapIndexed { i, old -> if (i == idx) formatted else old }.sorted()
+                        editingSlotIndex = null
+                    },
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = AmberPrimary,
+                        contentColor = ObsidianInk
+                    )
+                ) {
                     Text("Готово", fontWeight = FontWeight.Bold)
                 }
             },
             dismissButton = {
                 TextButton(onClick = { editingSlotIndex = null }) {
-                    Text("Отмена")
+                    Text(
+                        text = "Отмена",
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
             }
         )
@@ -2959,7 +3064,9 @@ fun ProAndSettingsScreen(
     if (showPaywallNotice) {
         AlertDialog(
             onDismissRequest = { showPaywallNotice = false },
-            title = { Text("Аптечка PRO") },
+            containerColor = MaterialTheme.colorScheme.surface,
+            shape = RoundedCornerShape(24.dp),
+            title = { Text("Аптечка PRO", fontWeight = FontWeight.Bold) },
             text = {
                 Text(
                     "Оплата через RuStore Pay подключается при финальной публикации. " +
@@ -2967,16 +3074,27 @@ fun ProAndSettingsScreen(
                 )
             },
             confirmButton = {
-                TextButton(onClick = {
-                    onTogglePro()
-                    showPaywallNotice = false
-                }) {
+                Button(
+                    onClick = {
+                        onTogglePro()
+                        showPaywallNotice = false
+                    },
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = AmberPrimary,
+                        contentColor = ObsidianInk
+                    )
+                ) {
                     Text("Активировать демо-PRO", fontWeight = FontWeight.Bold)
                 }
             },
             dismissButton = {
                 TextButton(onClick = { showPaywallNotice = false }) {
-                    Text("Закрыть")
+                    Text(
+                        text = "Закрыть",
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
             }
         )
@@ -3054,7 +3172,6 @@ fun ProAndSettingsScreen(
             }
         }
 
-        // Быстрый доступ к авто-списку покупок
         item {
             Surface(
                 modifier = Modifier
@@ -3106,7 +3223,7 @@ fun ProAndSettingsScreen(
             }
         }
 
-        // Управление аптечками
+        // Управление аптечками — строки фиксированной одинаковой высоты 48.dp
         item {
             Surface(
                 modifier = Modifier.fillMaxWidth(),
@@ -3116,7 +3233,7 @@ fun ProAndSettingsScreen(
             ) {
                 Column(
                     modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -3131,10 +3248,11 @@ fun ProAndSettingsScreen(
                         Surface(
                             onClick = onAddKitClick,
                             shape = RoundedCornerShape(10.dp),
-                            color = AmberPrimary
+                            color = AmberPrimary,
+                            modifier = Modifier.height(32.dp)
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                modifier = Modifier.padding(horizontal = 12.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
@@ -3154,6 +3272,7 @@ fun ProAndSettingsScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .height(48.dp)
                                 .clip(RoundedCornerShape(12.dp))
                                 .background(
                                     if (isCurrent) {
@@ -3163,7 +3282,7 @@ fun ProAndSettingsScreen(
                                     }
                                 )
                                 .clickable { onSelectKitAndOpen(kit) }
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                                .padding(horizontal = 14.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Icon(
@@ -3177,6 +3296,8 @@ fun ProAndSettingsScreen(
                                 text = kit,
                                 style = MaterialTheme.typography.bodyMedium,
                                 fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f)
                             )
                             if (isCurrent) {
@@ -3188,6 +3309,7 @@ fun ProAndSettingsScreen(
                                 )
                             }
                             if (kit != "Дом") {
+                                Spacer(modifier = Modifier.width(6.dp))
                                 IconButton(
                                     onClick = { onDeleteKit(kit) },
                                     modifier = Modifier.size(28.dp)
