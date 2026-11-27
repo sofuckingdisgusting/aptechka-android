@@ -49,7 +49,7 @@ sealed class AnalogsResult {
 object GigaChatVisionService {
 
     // ВСТАВЬ СЮДА СВОЙ URL ИЗ SUPABASE (https://<твой-проект>.supabase.co/functions/v1/gigachat-scanner):
-    private const val SUPABASE_FUNCTION_URL = "https://ВСТАВЬ_СВОЙ_ПРОЕКТ.supabase.co/functions/v1/gigachat-scanner"
+    private const val SUPABASE_FUNCTION_URL = "https://zwaidooiqtjlccegcukd.supabase.co/functions/v1/gigachat-scanne"
 
     suspend fun findAnalogs(
         medicineName: String,
