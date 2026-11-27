@@ -2,6 +2,7 @@ package ru.aptechka.app
 
 import android.Manifest
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.pm.PackageManager
 import android.graphics.Color as AndroidColor
 import android.net.Uri
@@ -1199,7 +1200,6 @@ fun KitScreen(
                     }
                 }
 
-                // Плашки переключения аптечек единой высоты 34.dp
                 LazyRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
@@ -3223,7 +3223,6 @@ fun ProAndSettingsScreen(
             }
         }
 
-        // Управление аптечками — строки фиксированной одинаковой высоты 48.dp
         item {
             Surface(
                 modifier = Modifier.fillMaxWidth(),
@@ -3491,10 +3490,9 @@ private fun ThemeOptionPill(
     }
 }
 
-@Composable
 private tailrec fun Context.findLifecycleOwner(): LifecycleOwner? = when (this) {
     is LifecycleOwner -> this
-    is android.content.ContextWrapper -> baseContext.findLifecycleOwner()
+    is ContextWrapper -> baseContext.findLifecycleOwner()
     else -> null
 }
 
