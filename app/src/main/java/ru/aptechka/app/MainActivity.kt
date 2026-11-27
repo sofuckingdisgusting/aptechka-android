@@ -16,8 +16,10 @@ import androidx.camera.core.ImageCapture
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -37,6 +39,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -333,7 +336,7 @@ private fun AirbasketBottomBar(
     val navItems = listOf(
         Triple(0, "Аптечка", Icons.Rounded.MedicalServices),
         Triple(1, "Приём", Icons.Rounded.Schedule),
-        Triple(2, "PRO", Icons.Rounded.Person)
+        Triple(2, "PRO", Icons.Rounded.PersonOutline)
     )
 
     Surface(
@@ -341,7 +344,7 @@ private fun AirbasketBottomBar(
         tonalElevation = 4.dp
     ) {
         Column {
-            Divider(
+            HorizontalDivider(
                 thickness = 0.5.dp,
                 color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)
             )
@@ -554,6 +557,7 @@ fun KitScreen(
         contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 16.dp, bottom = 28.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
+        // Заголовок в стиле Tasks + кнопка +
         item {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -591,6 +595,7 @@ fun KitScreen(
             }
         }
 
+        // Жёлтая Hero-карточка в стиле SVO — SGN 30%
         item {
             AmberHeroProgressCard(
                 eyebrow = "ДОМАШНЯЯ АПТЕЧКА",
@@ -611,6 +616,7 @@ fun KitScreen(
             )
         }
 
+        // Строка поиска в стиле тёмного инпута Airbasket
         item {
             OutlinedTextField(
                 value = searchQuery,
@@ -648,6 +654,7 @@ fun KitScreen(
             )
         }
 
+        // Фильтры-категории
         item {
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(filters) { filter ->
@@ -669,6 +676,7 @@ fun KitScreen(
             }
         }
 
+        // Заголовок секции как "2 Requests / 189 Inprogress"
         item {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -838,6 +846,7 @@ fun MedicineCard(
 
                 Spacer(modifier = Modifier.height(8.dp))
 
+                // Тонкая полоска прогресса как в блоке Requests референса
                 LinearProgressIndicator(
                     progress = stockFraction,
                     modifier = Modifier
@@ -959,6 +968,7 @@ fun MedicineDetailsSheet(
             .padding(bottom = 28.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
+        // Верхний фотоблок в стиле экрана детализации Airbasket
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1066,6 +1076,7 @@ fun MedicineDetailsSheet(
             fontWeight = FontWeight.Bold
         )
 
+        // Таблица параметров в стиле карточки SGN - HAN
         Surface(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(16.dp),
@@ -1453,7 +1464,7 @@ fun IntakeScreen(
     onToggleTaken: (IntakeItem) -> Unit,
     onDeleteIntake: (IntakeItem) -> Unit
 ) {
-    var selectedTabIdx by remember { mutableIntStateOf(1) }
+    var selectedTabIdx by remember { mutableIntStateOf(1) } // 0 = Вчера, 1 = Сегодня, 2 = Завтра
     val offsetDays = selectedTabIdx - 1
 
     val today = remember { LocalDate.now() }
@@ -1514,6 +1525,7 @@ fun IntakeScreen(
             }
         }
 
+        // Главный дашборд дня в фирменном жёлтом цвете с кольцом %
         item {
             AmberHeroProgressCard(
                 eyebrow = "ДАШБОРД ПРИЁМА",
@@ -1531,6 +1543,7 @@ fun IntakeScreen(
             )
         }
 
+        // Активные курсы в стиле карточек Trips (SGN - HAN) с ключевыми полями
         if (activeCourses.isNotEmpty()) {
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1588,7 +1601,7 @@ fun IntakeScreen(
                                             )
                                         }
                                     }
-                                    Divider(
+                                    HorizontalDivider(
                                         thickness = 0.5.dp,
                                         color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)
                                     )
@@ -1606,6 +1619,7 @@ fun IntakeScreen(
             }
         }
 
+        // Вкладки Вчера / Сегодня / Завтра с жёлтым подчёркиванием как на макете
         item {
             UnderlineTabRow(
                 tabs = listOf("Вчера", "Сегодня", "Завтра"),
@@ -2139,6 +2153,7 @@ fun ProAndSettingsScreen(
             )
         }
 
+        // Фирменная жёлтая PRO-карточка
         item {
             Surface(
                 modifier = Modifier.fillMaxWidth(),
@@ -2198,6 +2213,7 @@ fun ProAndSettingsScreen(
             }
         }
 
+        // Выбор темы: Тёмная / Светлая / Система
         item {
             Surface(
                 modifier = Modifier.fillMaxWidth(),
