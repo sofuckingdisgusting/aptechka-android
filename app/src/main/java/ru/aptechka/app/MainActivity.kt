@@ -1287,7 +1287,7 @@ fun IntakeScreen(
                                     if (course.durationDays > 0) {
                                         val courseRatio = (course.currentDay.toFloat() / course.durationDays.toFloat()).coerceIn(0f, 1f)
                                         LinearProgressIndicator(
-                                            progress = { courseRatio },
+                                            progress = courseRatio,
                                             modifier = Modifier
                                                 .fillMaxWidth()
                                                 .height(6.dp)
