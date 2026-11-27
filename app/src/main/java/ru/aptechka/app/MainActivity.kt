@@ -1206,7 +1206,7 @@ fun IntakeScreen(
                 ) {
                     Box(contentAlignment = Alignment.Center, modifier = Modifier.size(68.dp)) {
                         CircularProgressIndicator(
-                            progress = { progressFraction },
+                            progress = progressFraction,
                             modifier = Modifier.fillMaxSize(),
                             strokeWidth = 7.dp,
                             color = MaterialTheme.colorScheme.primary,
