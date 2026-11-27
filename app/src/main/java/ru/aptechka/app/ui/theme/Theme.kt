@@ -1,5 +1,8 @@
 package ru.aptechka.app.ui.theme
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
@@ -47,13 +50,38 @@ private val LightColors = lightColorScheme(
 )
 
 @Composable
+private fun animateColor(target: Color): Color =
+    animateColorAsState(targetValue = target, animationSpec = tween(durationMillis = 320), label = "themeColor").value
+
+@Composable
+private fun animatedColorScheme(target: ColorScheme): ColorScheme = target.copy(
+    primary = animateColor(target.primary),
+    onPrimary = animateColor(target.onPrimary),
+    primaryContainer = animateColor(target.primaryContainer),
+    onPrimaryContainer = animateColor(target.onPrimaryContainer),
+    secondary = animateColor(target.secondary),
+    onSecondary = animateColor(target.onSecondary),
+    secondaryContainer = animateColor(target.secondaryContainer),
+    onSecondaryContainer = animateColor(target.onSecondaryContainer),
+    background = animateColor(target.background),
+    onBackground = animateColor(target.onBackground),
+    surface = animateColor(target.surface),
+    onSurface = animateColor(target.onSurface),
+    surfaceVariant = animateColor(target.surfaceVariant),
+    onSurfaceVariant = animateColor(target.onSurfaceVariant),
+    outline = animateColor(target.outline),
+    error = animateColor(target.error),
+    onError = animateColor(target.onError)
+)
+
+@Composable
 fun AptechkaTheme(
     darkTheme: Boolean = true,
     content: @Composable () -> Unit
 ) {
-    val colors = if (darkTheme) DarkColors else LightColors
+    val targetColors = if (darkTheme) DarkColors else LightColors
     MaterialTheme(
-        colorScheme = colors,
+        colorScheme = animatedColorScheme(targetColors),
         content = content
     )
 }
