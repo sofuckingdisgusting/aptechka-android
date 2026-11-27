@@ -3,8 +3,11 @@ package ru.aptechka.app
 import android.Manifest
 import android.content.Context
 import android.content.ContextWrapper
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color as AndroidColor
+import android.graphics.Paint
+import android.graphics.pdf.PdfDocument
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -12,7 +15,6 @@ import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
-import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageCapture
@@ -64,23 +66,21 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import androidx.lifecycle.LifecycleOwner
 import coil.compose.AsyncImage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import ru.aptechka.app.data.AppDatabase
+import ru.aptechka.app.data.IntakeLogEntry
 import ru.aptechka.app.model.*
-import ru.aptechka.app.scanner.AnalogSuggestion
-import ru.aptechka.app.scanner.AnalogsResult
-import ru.aptechka.app.scanner.BarcodeLookupService
-import ru.aptechka.app.scanner.CameraScannerSection
-import ru.aptechka.app.scanner.GigaChatResult
-import ru.aptechka.app.scanner.GigaChatVisionService
-import ru.aptechka.app.scanner.captureMedicinePhoto
+import ru.aptechka.app.scanner.*
 import ru.aptechka.app.ui.theme.*
 import java.io.File
+import java.io.FileOutputStream
 import java.time.LocalDate
+import java.time.LocalDateTime
 import java.time.LocalTime
 import java.time.YearMonth
 import java.time.format.DateTimeFormatter
@@ -158,6 +158,7 @@ fun AptechkaApp(
     val db = remember { AppDatabase.getInstance(context) }
     val medicineDao = remember { db.medicineDao() }
     val intakeDao = remember { db.intakeDao() }
+    val intakeLogDao = remember { db.intakeLogDao() }
     val scope = rememberCoroutineScope()
 
     val deviceId = remember {
@@ -168,6 +169,7 @@ fun AptechkaApp(
 
     val medicines by medicineDao.getAllMedicines().collectAsState(initial = emptyList())
     val intakeItems by intakeDao.getAllIntake().collectAsState(initial = emptyList())
+    val recentLogs by intakeLogDao.getRecentLogs().collectAsState(initial = emptyList())
 
     var isPro by remember { mutableStateOf(prefs.getBoolean("is_pro", false)) }
     var aiScansUsed by remember { mutableIntStateOf(prefs.getInt("ai_scans_used", 0)) }
@@ -204,14 +206,14 @@ fun AptechkaApp(
     }
 
     LaunchedEffect(Unit) {
-        if (!prefs.getBoolean("db_seeded_v4", false)) {
+        if (!prefs.getBoolean("db_seeded_v5", false)) {
             if (medicines.isEmpty()) {
                 medicineDao.insertAll(sampleMedicines())
             }
             if (intakeItems.isEmpty()) {
                 intakeDao.insertAll(sampleIntakeItems())
             }
-            prefs.edit().putBoolean("db_seeded_v4", true).apply()
+            prefs.edit().putBoolean("db_seeded_v5", true).apply()
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
@@ -228,6 +230,7 @@ fun AptechkaApp(
 
     var showAddSheet by remember { mutableStateOf(false) }
     var showShoppingSheet by remember { mutableStateOf(false) }
+    var showPrescriptionSheet by remember { mutableStateOf(false) }
     var selectedMedicineId by remember { mutableStateOf<Long?>(null) }
     var courseTargetMedicine by remember { mutableStateOf<Medicine?>(null) }
 
@@ -314,7 +317,20 @@ fun AptechkaApp(
                 )
                 1 -> IntakeScreen(
                     items = intakeItems,
+                    logs = recentLogs,
+                    isPro = isPro,
                     isDarkTheme = isDarkTheme,
+                    onOpenPro = { scope.launch { pagerState.animateScrollToPage(2) } },
+                    onOpenPrescriptionScanner = {
+                        if (isPro) {
+                            showPrescriptionSheet = true
+                        } else {
+                            scope.launch { pagerState.animateScrollToPage(2) }
+                        }
+                    },
+                    onExportPdfReport = {
+                        shareIntakeReportPdf(context, intakeItems, recentLogs)
+                    },
                     onToggleTaken = { item ->
                         val todayEpoch = LocalDate.now().toEpochDay()
                         val currentlyTaken = item.isTakenOn(todayEpoch)
@@ -328,6 +344,16 @@ fun AptechkaApp(
                                     lastTakenEpochDay = if (becomingTaken) todayEpoch else 0L
                                 )
                             )
+                            if (becomingTaken) {
+                                val stamp = LocalDateTime.now().format(DateTimeFormatter.ofPattern("dd.MM HH:mm"))
+                                intakeLogDao.insert(
+                                    IntakeLogEntry(
+                                        medicineName = item.medicineName,
+                                        doseText = item.doseText,
+                                        timestampText = stamp
+                                    )
+                                )
+                            }
                             if (item.medicineId != null) {
                                 medicineDao.changeQuantity(
                                     id = item.medicineId,
@@ -384,6 +410,26 @@ fun AptechkaApp(
         }
     }
 
+    if (showPrescriptionSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showPrescriptionSheet = false },
+            containerColor = MaterialTheme.colorScheme.surface,
+            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+        ) {
+            PrescriptionScannerSheet(
+                existingMedicines = medicines,
+                isDarkTheme = isDarkTheme,
+                onDismiss = { showPrescriptionSheet = false },
+                onApplyCourses = { createdItems ->
+                    scope.launch {
+                        intakeDao.insertAll(createdItems)
+                        showPrescriptionSheet = false
+                    }
+                }
+            )
+        }
+    }
+
     if (showShoppingSheet) {
         ModalBottomSheet(
             onDismissRequest = { showShoppingSheet = false },
@@ -435,6 +481,15 @@ fun AptechkaApp(
                     saveKitsState(kits, analogMed.kitName)
                     selectedMedicineId = analogMed.id
                 },
+                onMarkOpened = { shelfDays ->
+                    scope.launch {
+                        medicineDao.markOpened(
+                            id = current.id,
+                            openedEpochDay = LocalDate.now().toEpochDay(),
+                            shelfDays = shelfDays
+                        )
+                    }
+                },
                 onPhotoUpdated = { newPath ->
                     scope.launch {
                         current.photoPath?.takeIf { it != newPath }?.let { oldPath ->
@@ -471,6 +526,7 @@ fun AptechkaApp(
         ) {
             CourseSetupSheet(
                 medicine = med,
+                isPro = isPro,
                 isDarkTheme = isDarkTheme,
                 onDismiss = { courseTargetMedicine = null },
                 onSaveCourse = { generatedItems ->
@@ -514,6 +570,262 @@ fun AptechkaApp(
                     }
                 }
             )
+        }
+    }
+}
+
+private fun shareIntakeReportPdf(
+    context: Context,
+    items: List<IntakeItem>,
+    logs: List<IntakeLogEntry>
+) {
+    val doc = PdfDocument()
+    val pageInfo = PdfDocument.PageInfo.Builder(595, 842, 1).create()
+    val page = doc.startPage(pageInfo)
+    val canvas = page.canvas
+
+    val titlePaint = Paint().apply {
+        textSize = 18f
+        isFakeBoldText = true
+        color = AndroidColor.BLACK
+    }
+    val subPaint = Paint().apply {
+        textSize = 11f
+        color = AndroidColor.DKGRAY
+    }
+    val bodyPaint = Paint().apply {
+        textSize = 12f
+        color = AndroidColor.BLACK
+    }
+
+    var y = 48f
+    canvas.drawText("Otchet o prieme preparatov — Aptechka", 40f, y, titlePaint)
+    y += 22f
+    canvas.drawText(
+        "Sformirovan: ${LocalDateTime.now().format(DateTimeFormatter.ofPattern("dd.MM.yyyy HH:mm"))}",
+        40f,
+        y,
+        subPaint
+    )
+    y += 28f
+
+    canvas.drawText("Aktivnye kursy:", 40f, y, titlePaint)
+    y += 20f
+    if (items.isEmpty()) {
+        canvas.drawText("Net aktivnykh kursov", 48f, y, bodyPaint)
+        y += 18f
+    } else {
+        items.take(15).forEach { item ->
+            val line = "${item.timeText} | ${item.medicineName} | ${item.doseText} | ${item.durationDays} dn."
+            canvas.drawText(line.take(92), 48f, y, bodyPaint)
+            y += 18f
+        }
+    }
+
+    y += 14f
+    canvas.drawText("Zhurnal poslednikh otmetok:", 40f, y, titlePaint)
+    y += 20f
+    if (logs.isEmpty()) {
+        canvas.drawText("Otmek poka net", 48f, y, bodyPaint)
+    } else {
+        logs.take(20).forEach { log ->
+            val line = "${log.timestampText} — ${log.medicineName} (${log.doseText})"
+            canvas.drawText(line.take(92), 48f, y, bodyPaint)
+            y += 18f
+        }
+    }
+
+    doc.finishPage(page)
+
+    val outFile = File(context.cacheDir, "aptechka_report.pdf")
+    FileOutputStream(outFile).use { doc.writeTo(it) }
+    doc.close()
+
+    val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", outFile)
+    val intent = Intent(Intent.ACTION_SEND).apply {
+        type = "application/pdf"
+        putExtra(Intent.EXTRA_STREAM, uri)
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
+    context.startActivity(Intent.createChooser(intent, "Отправить отчёт врачу"))
+}
+
+@Composable
+private fun PrescriptionScannerSheet(
+    existingMedicines: List<Medicine>,
+    isDarkTheme: Boolean,
+    onDismiss: () -> Unit,
+    onApplyCourses: (List<IntakeItem>) -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var showCamera by remember { mutableStateOf(false) }
+    var isScanning by remember { mutableStateOf(false) }
+    var errorMsg by remember { mutableStateOf<String?>(null) }
+    var drafts by remember { mutableStateOf<List<PrescribedCourseDraft>>(emptyList()) }
+
+    val cameraPermission = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) showCamera = true
+    }
+
+    if (showCamera) {
+        QuickPhotoCaptureDialog(
+            onDismiss = { showCamera = false },
+            onCaptured = { path ->
+                showCamera = false
+                scope.launch {
+                    isScanning = true
+                    errorMsg = null
+                    when (val res = GigaChatVisionService.scanPrescriptionPhoto(path)) {
+                        is PrescriptionScanResult.Success -> drafts = res.items
+                        is PrescriptionScanResult.Error -> errorMsg = res.message
+                    }
+                    runCatching { File(path).delete() }
+                    isScanning = false
+                }
+            }
+        )
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 20.dp, vertical = 8.dp)
+            .padding(bottom = 28.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        Text(
+            text = "Сканер листа назначений",
+            style = MaterialTheme.typography.headlineSmall,
+            fontWeight = FontWeight.Bold
+        )
+        Text(
+            text = "Сфотографируй назначение врача или рецепт — ИИ соберёт расписание приёмов и сверит наличие в аптечке.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+
+        Button(
+            onClick = {
+                val ok = ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.CAMERA
+                ) == PackageManager.PERMISSION_GRANTED
+                if (ok) showCamera = true else cameraPermission.launch(Manifest.permission.CAMERA)
+            },
+            enabled = !isScanning,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp),
+            shape = RoundedCornerShape(14.dp),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = AmberPrimary,
+                contentColor = ObsidianInk
+            )
+        ) {
+            Icon(Icons.Rounded.DocumentScanner, contentDescription = null)
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(
+                text = if (drafts.isEmpty()) "Сфотографировать назначение" else "Переснять лист назначений",
+                fontWeight = FontWeight.Bold
+            )
+        }
+
+        if (isScanning) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp, color = AmberPrimary)
+                Spacer(modifier = Modifier.width(10.dp))
+                Text("Распознаём назначения...", style = MaterialTheme.typography.bodyMedium)
+            }
+        }
+
+        errorMsg?.let {
+            Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+        }
+
+        drafts.forEach { d ->
+            val matchedKitMed = existingMedicines.firstOrNull {
+                it.name.contains(d.medicineName.take(8), ignoreCase = true)
+            }
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(d.medicineName, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        text = "${d.doseText} • ${d.times.joinToString(", ")} • ${d.durationDays} дн.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (isDarkTheme) AmberPrimary else AmberTextLightMode
+                    )
+                    Text(
+                        text = if (matchedKitMed != null) {
+                            "Есть в аптечке «${matchedKitMed.kitName}» (${matchedKitMed.quantity} ${matchedKitMed.unit})"
+                        } else {
+                            "Нет в аптечке — стоит проверить наличие"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+
+        if (drafts.isNotEmpty()) {
+            Button(
+                onClick = {
+                    val today = LocalDate.now().toEpochDay()
+                    val generated = drafts.flatMap { draft ->
+                        val matchedId = existingMedicines.firstOrNull {
+                            it.name.contains(draft.medicineName.take(8), ignoreCase = true)
+                        }?.id
+                        draft.times.map { slot ->
+                            val hour = slot.substringBefore(":").toIntOrNull() ?: 9
+                            val period = when {
+                                hour < 12 -> "Утро"
+                                hour < 18 -> "День"
+                                else -> "Вечер"
+                            }
+                            IntakeItem(
+                                medicineId = matchedId,
+                                medicineName = draft.medicineName,
+                                dosageNote = draft.note,
+                                doseText = draft.doseText,
+                                period = period,
+                                timeText = slot,
+                                startEpochDay = today,
+                                durationDays = draft.durationDays
+                            )
+                        }
+                    }
+                    onApplyCourses(generated)
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(50.dp),
+                shape = RoundedCornerShape(14.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = AmberPrimary,
+                    contentColor = ObsidianInk
+                )
+            ) {
+                Text("Добавить курсы (${drafts.size})", fontWeight = FontWeight.Bold)
+            }
+        }
+
+        TextButton(onClick = onDismiss, modifier = Modifier.align(Alignment.CenterHorizontally)) {
+            Text("Закрыть", color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }
@@ -1622,6 +1934,7 @@ fun MedicineDetailsSheet(
     isDarkTheme: Boolean,
     onOpenPro: () -> Unit,
     onSelectLocalAnalog: (Medicine) -> Unit,
+    onMarkOpened: (Int) -> Unit,
     onPhotoUpdated: (String) -> Unit,
     onChangeQty: (Int) -> Unit,
     onOpenCourseSetup: () -> Unit,
@@ -1634,6 +1947,7 @@ fun MedicineDetailsSheet(
     var isLoadingAnalogs by remember { mutableStateOf(false) }
     var aiAnalogs by remember { mutableStateOf<List<AnalogSuggestion>>(emptyList()) }
     var analogsError by remember { mutableStateOf<String?>(null) }
+    var selectedOpenDays by remember { mutableIntStateOf(medicine.shelfLifeAfterOpenDays ?: 30) }
 
     val localAnalogs = remember(medicine, allMedicines) {
         if (medicine.activeSubstance.isBlank()) {
@@ -1842,6 +2156,84 @@ fun MedicineDetailsSheet(
             }
         }
 
+        // PRO: Учёт вскрытой упаковки (капли, сиропы, спреи)
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(16.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
+        ) {
+            Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Срок после вскрытия",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Surface(shape = RoundedCornerShape(8.dp), color = AmberPrimary) {
+                        Text(
+                            text = "PRO",
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = ObsidianInk
+                        )
+                    }
+                }
+
+                if (!isPro) {
+                    Text(
+                        text = "Отмечайте дату открытия капель, сиропов и спреев, чтобы следить за укороченным сроком годности.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else {
+                    if (medicine.openedEpochDay != null && medicine.shelfLifeAfterOpenDays != null) {
+                        val openDateStr = LocalDate.ofEpochDay(medicine.openedEpochDay).format(DateTimeFormatter.ofPattern("dd.MM.yyyy"))
+                        Text(
+                            text = "Вскрыто $openDateStr • Срок после открытия: ${medicine.shelfLifeAfterOpenDays} дн.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (isDarkTheme) AmberPrimary else AmberTextLightMode,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(14, 30, 90).forEach { daysOpt ->
+                            val active = selectedOpenDays == daysOpt
+                            Surface(
+                                onClick = { selectedOpenDays = daysOpt },
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (active) AmberPrimary else MaterialTheme.colorScheme.surface
+                            ) {
+                                Text(
+                                    text = "$daysOpt дн.",
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (active) ObsidianInk else MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        }
+                        OutlinedButton(
+                            onClick = { onMarkOpened(selectedOpenDays) },
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            modifier = Modifier.height(34.dp)
+                        ) {
+                            Text("Вскрыто сегодня", style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+                }
+            }
+        }
+
+        // PRO: Поиск аналогов по составу
         Surface(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(16.dp),
@@ -1886,7 +2278,7 @@ fun MedicineDetailsSheet(
 
                 if (!isPro) {
                     Text(
-                        text = "Доступно в PRO: показывает аналоги из ваших аптечек и подбирает заменители по действующему веществу.",
+                        text = "Доступно в PRO: показывает аналоги из ваших аптечек и подбирает полные заменители по действующему веществу.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -2018,6 +2410,31 @@ fun MedicineDetailsSheet(
             }
         }
 
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(14.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+            border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f))
+        ) {
+            Row(
+                modifier = Modifier.padding(12.dp),
+                verticalAlignment = Alignment.Top,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Info,
+                    contentDescription = null,
+                    tint = if (isDarkTheme) AmberPrimary else AmberTextLightMode,
+                    modifier = Modifier.size(18.dp)
+                )
+                Text(
+                    text = "Самолечение может быть опасным. Информация о приёме и аналогах носит справочный характер — если вы не уверены в выборе препарата, проконсультируйтесь со специалистом.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -2071,6 +2488,7 @@ fun MedicineDetailsSheet(
 @Composable
 fun CourseSetupSheet(
     medicine: Medicine,
+    isPro: Boolean,
     isDarkTheme: Boolean,
     onDismiss: () -> Unit,
     onSaveCourse: (List<IntakeItem>) -> Unit
@@ -2084,6 +2502,15 @@ fun CourseSetupSheet(
     var courseNote by remember {
         mutableStateOf(medicine.dosageNote.ifBlank { "После еды, запивая водой" })
     }
+
+    // PRO: Умный расчёт потребности в препарате на весь курс
+    val doseNumber = Regex("""\d+(\.\d+)?""").find(doseText)?.value?.toDoubleOrNull() ?: 1.0
+    val neededForCourse = if (durationDays > 0) {
+        kotlin.math.ceil(doseNumber * timesPerDay * durationDays).toInt()
+    } else {
+        kotlin.math.ceil(doseNumber * timesPerDay * 30).toInt()
+    }
+    val missingStock = (neededForCourse - medicine.quantity).coerceAtLeast(0)
 
     fun updateFrequency(newCount: Int) {
         timesPerDay = newCount
@@ -2315,6 +2742,30 @@ fun CourseSetupSheet(
             }
         }
 
+        if (isPro) {
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
+            ) {
+                Text(
+                    text = if (missingStock > 0) {
+                        "PRO-расчёт: нужно $neededForCourse ${medicine.unit}, в наличии ${medicine.quantity} ${medicine.unit}. Не хватает ~$missingStock ${medicine.unit}."
+                    } else {
+                        "PRO-расчёт: нужно $neededForCourse ${medicine.unit} — текущего остатка (${medicine.quantity} ${medicine.unit}) хватает."
+                    },
+                    modifier = Modifier.padding(12.dp),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (missingStock > 0) {
+                        if (isDarkTheme) AmberPrimary else AmberTextLightMode
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    fontWeight = if (missingStock > 0) FontWeight.SemiBold else FontWeight.Normal
+                )
+            }
+        }
+
         OutlinedTextField(
             value = courseNote,
             onValueChange = { courseNote = it },
@@ -2381,12 +2832,22 @@ fun CourseSetupSheet(
 @Composable
 fun IntakeScreen(
     items: List<IntakeItem>,
+    logs: List<IntakeLogEntry>,
+    isPro: Boolean,
     isDarkTheme: Boolean,
+    onOpenPro: () -> Unit,
+    onOpenPrescriptionScanner: () -> Unit,
+    onExportPdfReport: () -> Unit,
     onToggleTaken: (IntakeItem) -> Unit,
     onDeleteIntake: (IntakeItem) -> Unit
 ) {
+    val scope = rememberCoroutineScope()
     var selectedTabIdx by remember { mutableIntStateOf(1) }
     val offsetDays = selectedTabIdx - 1
+
+    var isCheckingCompat by remember { mutableStateOf(false) }
+    var compatReport by remember { mutableStateOf<CompatibilityReport?>(null) }
+    var compatError by remember { mutableStateOf<String?>(null) }
 
     val today = remember { LocalDate.now() }
     val targetDate = remember(offsetDays) { today.plusDays(offsetDays.toLong()) }
@@ -2432,17 +2893,58 @@ fun IntakeScreen(
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         item {
-            Column {
-                Text(
-                    text = "Приём",
-                    style = MaterialTheme.typography.headlineSmall,
-                    fontWeight = FontWeight.Bold
-                )
-                Text(
-                    text = targetDate.format(DateTimeFormatter.ofPattern("d MMMM, EEEE", Locale("ru"))),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Приём",
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = targetDate.format(DateTimeFormatter.ofPattern("d MMMM, EEEE", Locale("ru"))),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Surface(
+                        onClick = onOpenPrescriptionScanner,
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        border = if (!isDarkTheme) BorderStroke(1.dp, MaterialTheme.colorScheme.outline) else null,
+                        modifier = Modifier.height(38.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(Icons.Rounded.DocumentScanner, null, tint = if (isDarkTheme) AmberPrimary else ObsidianInk, modifier = Modifier.size(16.dp))
+                            Text("Рецепт", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                    Surface(
+                        onClick = {
+                            if (isPro) onExportPdfReport() else onOpenPro()
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        color = AmberPrimary,
+                        modifier = Modifier.height(38.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(Icons.Rounded.PictureAsPdf, null, tint = ObsidianInk, modifier = Modifier.size(16.dp))
+                            Text("PDF", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = ObsidianInk)
+                        }
+                    }
+                }
             }
         }
 
@@ -2455,12 +2957,100 @@ fun IntakeScreen(
                     "$completedToday из $totalToday выполнено"
                 },
                 subtitle = when {
-                    totalToday == 0 -> "Выбери препарат в аптечке и назначь курс"
+                    totalToday == 0 -> "Выбери препарат в аптечке или отсканируй лист назначений"
                     nextDose != null -> "Ближайший в ${nextDose.timeText} • ${nextDose.medicineName} (${nextDose.doseText})"
                     else -> "Все лекарства на сегодня приняты"
                 },
                 percent = progressPercent
             )
+        }
+
+        // PRO: Проверка совместимости и дублей курсов
+        if (activeCourses.size >= 2) {
+            item {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(18.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = if (!isDarkTheme) BorderStroke(1.dp, MaterialTheme.colorScheme.outline) else null
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Совместимость курсов",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Surface(shape = RoundedCornerShape(8.dp), color = AmberPrimary) {
+                                Text(
+                                    text = "PRO",
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = ObsidianInk
+                                )
+                            }
+                        }
+
+                        compatReport?.let { rep ->
+                            Text(rep.summary, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+                            rep.warnings.forEach { w ->
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f))
+                                        .padding(10.dp)
+                                ) {
+                                    Text(w.title, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                                    Text(w.detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
+                        }
+
+                        compatError?.let {
+                            Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                        }
+
+                        OutlinedButton(
+                            onClick = {
+                                if (!isPro) {
+                                    onOpenPro()
+                                } else {
+                                    scope.launch {
+                                        isCheckingCompat = true
+                                        compatError = null
+                                        val payload = activeCourses.map { Triple(it.title, it.doseText, it.timesPerDay) }
+                                        when (val res = GigaChatVisionService.checkCompatibility(payload)) {
+                                            is CompatibilityResult.Success -> compatReport = res.report
+                                            is CompatibilityResult.Error -> compatError = res.message
+                                        }
+                                        isCheckingCompat = false
+                                    }
+                                }
+                            },
+                            enabled = !isCheckingCompat,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            if (isCheckingCompat) {
+                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Проверяем...")
+                            } else {
+                                Text(if (isPro) "Проверить пересечения курсов" else "Открыть проверку в PRO")
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         if (activeCourses.isNotEmpty()) {
@@ -2655,6 +3245,36 @@ fun IntakeScreen(
                                 Icons.Rounded.Close,
                                 contentDescription = "Убрать",
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // PRO: Журнал отметок приёма
+        if (isPro && logs.isNotEmpty()) {
+            item {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(18.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = if (!isDarkTheme) BorderStroke(1.dp, MaterialTheme.colorScheme.outline) else null
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "Журнал приёма (для отчёта врачу)",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                        logs.take(5).forEach { log ->
+                            Text(
+                                text = "${log.timestampText} • ${log.medicineName} (${log.doseText})",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                     }
@@ -3070,7 +3690,7 @@ fun ProAndSettingsScreen(
             text = {
                 Text(
                     "Оплата через RuStore Pay подключается при финальной публикации. " +
-                        "Для проверки безлимитного режима, нескольких аптечек, авто-списка покупок и поиска аналогов нажми «Активировать демо-PRO»."
+                        "Для проверки всех функций PRO нажми «Активировать демо-PRO»."
                 )
             },
             confirmButton = {
@@ -3134,10 +3754,10 @@ fun ProAndSettingsScreen(
                         )
                     )
                     Text(
-                        text = "• Безлимитное ИИ-распознавание лекарств по фото\n" +
+                        text = "• Безлимитное ИИ-распознавание лекарств и рецептов\n" +
                             "• Неограниченное число аптечек (Дом, Дача, Машина)\n" +
-                            "• Авто-список покупок и поиск аналогов по составу\n" +
-                            "• Семейный доступ с синхронизацией в реальном времени",
+                            "• Проверка совместимости курсов и авто-дозаказ\n" +
+                            "• Аналоги по составу, учёт вскрытых форм и PDF-отчёт",
                         style = MaterialTheme.typography.bodyMedium,
                         color = ObsidianInk.copy(alpha = 0.85f)
                     )
@@ -3445,6 +4065,15 @@ fun ProAndSettingsScreen(
                     }
                 }
             }
+        }
+
+        item {
+            Text(
+                text = "Приложение предназначено для домашнего учёта лекарств и напоминаний. Самолечение опасно — перед приёмом или заменой препаратов проконсультируйтесь со специалистом.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
+                modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp)
+            )
         }
     }
 }
