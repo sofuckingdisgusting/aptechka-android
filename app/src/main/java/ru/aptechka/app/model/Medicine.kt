@@ -2,10 +2,11 @@ package ru.aptechka.app.model
 
 import androidx.room.Entity
 import androidx.room.PrimaryKey
-import java.io.File
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.time.temporal.ChronoUnit
+import java.util.Locale
+import kotlin.math.abs
 
 enum class ExpiryStatus {
     GOOD,
@@ -19,7 +20,7 @@ data class Medicine(
     val name: String,
     val activeSubstance: String = "",
     val dosageNote: String = "",
-    val quantity: Int,
+    val quantity: Double,
     val unit: String = "шт.",
     val expiryEpochDay: Long,
     val tagsCsv: String = "",
@@ -27,13 +28,18 @@ data class Medicine(
     val barcode: String = "",
     val kitName: String = "Дом",
     val openedEpochDay: Long? = null,
-    val shelfLifeAfterOpenDays: Int? = null
+    val shelfLifeAfterOpenDays: Int? = null,
+    val remoteId: String = "",
+    val updatedAtEpochMs: Long = 0L
 ) {
     val tags: List<String>
         get() = tagsCsv.split(",").map { it.trim() }.filter { it.isNotEmpty() }
 
-    val hasPhoto: Boolean
-        get() = !photoPath.isNullOrBlank() && File(photoPath).exists()
+    val hasPhotoPath: Boolean
+        get() = !photoPath.isNullOrBlank()
+
+    val formattedQuantity: String
+        get() = formatQuantityValue(quantity)
 
     val expiryDate: LocalDate
         get() = LocalDate.ofEpochDay(expiryEpochDay)
@@ -86,38 +92,57 @@ data class Medicine(
         }
 }
 
+fun formatQuantityValue(value: Double): String {
+    val rounded = value.toLong().toDouble()
+    return if (abs(value - rounded) < 0.001) {
+        rounded.toLong().toString()
+    } else {
+        String.format(Locale.US, "%.1f", value).trimEnd('0').trimEnd('.')
+    }
+}
+
+fun parseDoseAmount(doseText: String): Double {
+    val normalized = doseText.replace(',', '.')
+    val parsed = Regex("""\d+(?:\.\d+)?""").find(normalized)?.value?.toDoubleOrNull()
+    return if (parsed != null && parsed > 0.0) parsed else 1.0
+}
+
 fun sampleMedicines(): List<Medicine> {
     val now = LocalDate.now()
+    val ts = System.currentTimeMillis()
     return listOf(
         Medicine(
             name = "Нурофен Экспресс 400 мг",
             activeSubstance = "Ибупрофен",
             dosageNote = "По 1 капс. после еды при боли или температуре",
-            quantity = 12,
+            quantity = 12.0,
             unit = "капс.",
             expiryEpochDay = now.plusMonths(14).toEpochDay(),
             tagsCsv = "Боль, Температура",
-            kitName = "Дом"
+            kitName = "Дом",
+            updatedAtEpochMs = ts
         ),
         Medicine(
             name = "Витамин D3 2000 МЕ",
             activeSubstance = "Колекальциферол",
             dosageNote = "По 1 капс. утром во время завтрака",
-            quantity = 45,
+            quantity = 45.0,
             unit = "капс.",
             expiryEpochDay = now.plusDays(20).toEpochDay(),
             tagsCsv = "Простуда",
-            kitName = "Дом"
+            kitName = "Дом",
+            updatedAtEpochMs = ts
         ),
         Medicine(
             name = "Смекта апельсин",
             activeSubstance = "Диосмектит",
             dosageNote = "1 пакетик растворить в половине стакана воды",
-            quantity = 6,
+            quantity = 6.0,
             unit = "пак.",
             expiryEpochDay = now.minusDays(5).toEpochDay(),
             tagsCsv = "ЖКТ",
-            kitName = "Дом"
+            kitName = "Дом",
+            updatedAtEpochMs = ts
         )
     )
 }
