@@ -125,8 +125,8 @@ class AptechkaViewModel(application: Application) : AndroidViewModel(application
     private val _compatError = MutableStateFlow<String?>(null)
     val compatError: StateFlow<String?> = _compatError.asStateFlow()
 
-    private val _analogsCache = MutableStateFlow>>(emptyMap())
-    val analogsCache: StateFlow>> = _analogsCache.asStateFlow()
+    private val _analogsCache = MutableStateFlow< Map< Long, List< AnalogSuggestion > > >(emptyMap())
+    val analogsCache: StateFlow< Map< Long, List< AnalogSuggestion > > > = _analogsCache.asStateFlow()
 
     private val _analogsLoadingId = MutableStateFlow<Long?>(null)
     val analogsLoadingId: StateFlow<Long?> = _analogsLoadingId.asStateFlow()
