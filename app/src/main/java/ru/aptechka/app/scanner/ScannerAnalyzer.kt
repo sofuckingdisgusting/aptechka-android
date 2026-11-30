@@ -15,6 +15,7 @@ import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import java.io.File
 import java.time.LocalDate
 import java.time.YearMonth
+import java.util.concurrent.atomic.AtomicBoolean
 
 data class ScanDetectionResult(
     val barcode: String? = null,
@@ -29,10 +30,23 @@ class MedicineFrameAnalyzer(
 
     private val barcodeScanner = BarcodeScanning.getClient()
     private val textRecognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+    private val isClosed = AtomicBoolean(false)
     private var lastAnalyzedTimestamp = 0L
+
+    fun close() {
+        if (isClosed.compareAndSet(false, true)) {
+            runCatching { barcodeScanner.close() }
+            runCatching { textRecognizer.close() }
+        }
+    }
 
     @OptIn(ExperimentalGetImage::class)
     override fun analyze(imageProxy: ImageProxy) {
+        if (isClosed.get()) {
+            imageProxy.close()
+            return
+        }
+
         val currentTimestamp = System.currentTimeMillis()
         if (currentTimestamp - lastAnalyzedTimestamp < 750L) {
             imageProxy.close()
@@ -64,6 +78,10 @@ class MedicineFrameAnalyzer(
                 }
             }
             .addOnCompleteListener {
+                if (isClosed.get()) {
+                    imageProxy.close()
+                    return@addOnCompleteListener
+                }
                 textRecognizer.process(image)
                     .addOnSuccessListener { visionText ->
                         val lineTexts = visionText.textBlocks
@@ -73,7 +91,7 @@ class MedicineFrameAnalyzer(
 
                         val textExpiry = gs1Expiry ?: extractExpiryDateFromLines(lineTexts)
 
-                        if (detectedBarcode != null || textExpiry != null) {
+                        if (!isClosed.get() && (detectedBarcode != null || textExpiry != null)) {
                             onResult(
                                 ScanDetectionResult(
                                     barcode = detectedBarcode,
@@ -154,7 +172,6 @@ class MedicineFrameAnalyzer(
             }.getOrNull()?.let { foundDates.add(it) }
         }
 
-        // Берём самую позднюю дату (отсекает дату производства в пользу срока годности)
         return foundDates.maxOrNull()
     }
 }
