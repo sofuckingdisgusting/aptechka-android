@@ -1,4 +1,4 @@
-name: Build Debug APK
+name: Build Aptechka Android
 
 on:
   push:
@@ -25,10 +25,41 @@ jobs:
           gradle-version: '8.9'
 
       - name: Build Debug APK
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
         run: gradle assembleDebug --stacktrace
 
-      - name: Upload APK Artifact
+      - name: Upload Debug APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: Aptechka-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
+
+      - name: Build Signed Release AAB & APK (if keystore configured)
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > "${{ github.workspace }}/release.keystore"
+            export ANDROID_KEYSTORE_PATH="${{ github.workspace }}/release.keystore"
+            gradle bundleRelease assembleRelease --stacktrace
+            echo "HAS_RELEASE=true" >> "$GITHUB_ENV"
+          else
+            echo "Release keystore secret not configured; skipping release build."
+            echo "HAS_RELEASE=false" >> "$GITHUB_ENV"
+          fi
+
+      - name: Upload Release Artifacts
+        if: env.HAS_RELEASE == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: Aptechka-release-artifacts
+          path: |
+            app/build/outputs/bundle/release/app-release.aab
+            app/build/outputs/apk/release/app-release.apk
