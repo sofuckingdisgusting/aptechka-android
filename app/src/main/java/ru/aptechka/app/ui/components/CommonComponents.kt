@@ -356,6 +356,70 @@ fun ThemeOptionPill(
 }
 
 @Composable
+fun PharmacySearchDialog(
+    medicineName: String,
+    isDarkTheme: Boolean,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(24.dp),
+        title = {
+            Column {
+                Text("Найти в аптеках", fontWeight = FontWeight.Bold)
+                Text(
+                    text = medicineName,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (isDarkTheme) AmberPrimary else AmberTextLightMode,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                PharmacyAffiliateHelper.partners.forEach { partner ->
+                    Surface(
+                        onClick = {
+                            PharmacyAffiliateHelper.openPharmacySearch(context, partner, medicineName)
+                            onDismiss()
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                Icons.Rounded.LocalPharmacy,
+                                contentDescription = null,
+                                tint = if (isDarkTheme) AmberPrimary else ObsidianInk,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(partner.title, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodyMedium)
+                                Text(partner.badge, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            Icon(Icons.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Закрыть", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+    )
+}
+
+@Composable
 fun CreateKitDialog(
     isPro: Boolean,
     isDarkTheme: Boolean,
@@ -482,77 +546,6 @@ fun CreateKitDialog(
                     fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-            }
-        }
-    )
-}
-
-@Composable
-fun PharmacyPickerDialog(
-    medicineQuery: String,
-    isDarkTheme: Boolean,
-    onDismiss: () -> Unit
-) {
-    val context = LocalContext.current
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = MaterialTheme.colorScheme.surface,
-        shape = RoundedCornerShape(24.dp),
-        title = {
-            Column {
-                Text("Найти в аптеках", fontWeight = FontWeight.Bold)
-                Text(
-                    text = medicineQuery,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (isDarkTheme) AmberPrimary else AmberTextLightMode,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-        },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                PharmacyAffiliateHelper.partners.forEach { partner ->
-                    Surface(
-                        onClick = {
-                            PharmacyAffiliateHelper.openPharmacySearch(context, partner, medicineQuery)
-                            onDismiss()
-                        },
-                        shape = RoundedCornerShape(14.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = partner.title,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                Text(
-                                    text = partner.badge,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            Icon(
-                                Icons.Rounded.OpenInNew,
-                                contentDescription = null,
-                                tint = if (isDarkTheme) AmberPrimary else ObsidianInk,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-                    }
-                }
-            }
-        },
-        confirmButton = {},
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Закрыть", color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
     )
