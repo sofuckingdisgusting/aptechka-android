@@ -42,6 +42,7 @@ fun CameraScannerSection(
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val currentOnScanResult by rememberUpdatedState(onScanResult)
 
     var hasCameraPermission by remember {
         mutableStateOf(
@@ -105,9 +106,20 @@ fun CameraScannerSection(
             .build()
     }
     val cameraExecutor = remember { Executors.newSingleThreadExecutor() }
+    val analyzer = remember {
+        val mainExecutor = ContextCompat.getMainExecutor(context)
+        MedicineFrameAnalyzer { result ->
+            mainExecutor.execute {
+                currentOnScanResult(result)
+            }
+        }
+    }
+    var cameraProviderRef by remember { mutableStateOf<ProcessCameraProvider?>(null) }
 
     DisposableEffect(Unit) {
         onDispose {
+            runCatching { cameraProviderRef?.unbindAll() }
+            analyzer.close()
             cameraExecutor.shutdown()
         }
     }
@@ -128,6 +140,7 @@ fun CameraScannerSection(
                 val cameraProviderFuture = ProcessCameraProvider.getInstance(ctx)
                 cameraProviderFuture.addListener({
                     val cameraProvider = cameraProviderFuture.get()
+                    cameraProviderRef = cameraProvider
                     val preview = Preview.Builder().build().also {
                         it.surfaceProvider = previewView.surfaceProvider
                     }
@@ -136,17 +149,10 @@ fun CameraScannerSection(
                         .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                         .build()
                         .also { analysis ->
-                            analysis.setAnalyzer(
-                                cameraExecutor,
-                                MedicineFrameAnalyzer { result ->
-                                    ContextCompat.getMainExecutor(ctx).execute {
-                                        onScanResult(result)
-                                    }
-                                }
-                            )
+                            analysis.setAnalyzer(cameraExecutor, analyzer)
                         }
 
-                    try {
+                    runCatching {
                         cameraProvider.unbindAll()
                         cameraProvider.bindToLifecycle(
                             lifecycleOwner,
@@ -155,14 +161,12 @@ fun CameraScannerSection(
                             imageCapture,
                             imageAnalyzer
                         )
-                    } catch (_: Exception) {
                     }
                 }, ContextCompat.getMainExecutor(ctx))
                 previewView
             }
         )
 
-        // Рамка прицела
         Box(
             modifier = Modifier
                 .align(Alignment.Center)
@@ -174,7 +178,6 @@ fun CameraScannerSection(
                 )
         )
 
-        // Верхняя плашка статуса
         Surface(
             modifier = Modifier
                 .align(Alignment.TopCenter)
@@ -201,7 +204,6 @@ fun CameraScannerSection(
             }
         }
 
-        // Кнопка съёмки фото коробки
         FilledTonalButton(
             onClick = {
                 captureMedicinePhoto(
