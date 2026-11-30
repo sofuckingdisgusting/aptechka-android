@@ -5,17 +5,17 @@ import android.content.Context
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
-import ru.aptechka.app.BuildConfig
 import ru.aptechka.app.billing.BillingManager
 import ru.aptechka.app.billing.SubscriptionTier
 import ru.aptechka.app.config.AppConfig
 import ru.aptechka.app.data.AppDatabase
 import ru.aptechka.app.data.CloudSyncRepository
-import ru.aptechka.app.data.FamilySyncResult
 import ru.aptechka.app.data.IntakeLogEntry
 import ru.aptechka.app.data.ManualShoppingItem
 import ru.aptechka.app.data.MedicineKit
@@ -30,48 +30,16 @@ import ru.aptechka.app.notifications.ExpiryCheckWorker
 import ru.aptechka.app.notifications.ExpiryNotificationHelper
 import ru.aptechka.app.notifications.IntakeAlarmScheduler
 import ru.aptechka.app.pdf.PdfReportExporter
+import ru.aptechka.app.scanner.AnalogSuggestion
+import ru.aptechka.app.scanner.AnalogsResult
+import ru.aptechka.app.scanner.CompatibilityReport
+import ru.aptechka.app.scanner.CompatibilityResult
+import ru.aptechka.app.scanner.GigaChatVisionService
 import java.io.File
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 import java.util.UUID
-
-data class AptechkaUiState(
-    val medicines: List<Medicine> = emptyList(),
-    val intakeItems: List<IntakeItem> = emptyList(),
-    val recentLogs: List<IntakeLogEntry> = emptyList(),
-    val manualShoppingItems: List<ManualShoppingItem> = emptyList(),
-    val kits: List<MedicineKit> = listOf(MedicineKit(name = "Дом", sortOrder = 0)),
-    val activeKit: String = "Дом",
-    val themeMode: String = "dark",
-    val subscriptionTier: SubscriptionTier = SubscriptionTier.FREE,
-    val aiScansUsed: Int = 0,
-    val expiryNotificationsEnabled: Boolean = true,
-    val intakeAlarmsEnabled: Boolean = true,
-    val deviceId: String = "",
-    val familyCode: String = "",
-    val isFamilyLinked: Boolean = false,
-    val isSyncingFamily: Boolean = false,
-    val familyStatusMessage: String? = null,
-    val statusBannerMessage: String? = null
-) {
-    val isPro: Boolean
-        get() = subscriptionTier == SubscriptionTier.PRO_LIFETIME || subscriptionTier == SubscriptionTier.FAMILY_PLUS
-
-    val isFamilyPlus: Boolean
-        get() = subscriptionTier == SubscriptionTier.FAMILY_PLUS
-
-    val freeScansLeft: Int
-        get() = (AppConfig.FREE_AI_SCANS_LIMIT - aiScansUsed).coerceAtLeast(0)
-
-    val activeKitMedicines: List<Medicine>
-        get() = medicines.filter { it.kitName.equals(activeKit, ignoreCase = true) }
-
-    val shoppingCandidates: List<Medicine>
-        get() = medicines.filter {
-            it.quantity <= AppConfig.LOW_STOCK_THRESHOLD || it.expiryStatus != ExpiryStatus.GOOD
-        }
-}
 
 class AptechkaViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -85,282 +53,289 @@ class AptechkaViewModel(application: Application) : AndroidViewModel(application
     private val kitDao = db.kitDao()
 
     val cloudSync = CloudSyncRepository(appContext)
-    val billing = BillingManager(appContext, cloudSync)
+    val billingManager = BillingManager(appContext, cloudSync)
 
-    private val _uiState = MutableStateFlow(loadInitialState())
-    val uiState: StateFlow<AptechkaUiState> = _uiState.asStateFlow()
-
-    private var latestMedicines: List<Medicine> = emptyList()
-    private var latestIntakes: List<IntakeItem> = emptyList()
-    private var latestLogs: List<IntakeLogEntry> = emptyList()
-
-    private fun loadInitialState(): AptechkaUiState {
-        val devId = prefs.getString("device_uuid", null) ?: UUID.randomUUID().toString().also {
-            prefs.edit().putString("device_uuid", it).apply()
-        }
-        val savedActiveKit = prefs.getString("active_kit_name", "Дом")?.trim().orEmpty().ifBlank { "Дом" }
-        val savedTheme = prefs.getString("theme_mode", "dark") ?: "dark"
-        val tier = migrateLegacyProIfNeeded()
-
-        return AptechkaUiState(
-            activeKit = savedActiveKit,
-            themeMode = savedTheme,
-            subscriptionTier = tier,
-            aiScansUsed = prefs.getInt("ai_scans_used", 0),
-            expiryNotificationsEnabled = prefs.getBoolean("expiry_notifications_enabled", true),
-            intakeAlarmsEnabled = prefs.getBoolean("intake_alarms_enabled", true),
-            deviceId = devId,
-            familyCode = cloudSync.savedFamilyCode,
-            isFamilyLinked = cloudSync.isFamilyLinked
-        )
+    val deviceId: String = prefs.getString("device_uuid", null) ?: UUID.randomUUID().toString().also {
+        prefs.edit().putString("device_uuid", it).apply()
     }
 
-    private fun migrateLegacyProIfNeeded(): SubscriptionTier {
-        val billingPrefs = appContext.getSharedPreferences("aptechka_billing_prefs", Context.MODE_PRIVATE)
-        if (!billingPrefs.contains("active_tier") && prefs.getBoolean("is_pro", false)) {
-            billingPrefs.edit().putString("active_tier", SubscriptionTier.PRO_LIFETIME.name).apply()
-        }
-        return billing.currentTier()
-    }
+    val medicines: StateFlow<List<Medicine>> = medicineDao.getAllMedicines()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val intakeItems: StateFlow<List<IntakeItem>> = intakeDao.getAllIntake()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val recentLogs: StateFlow<List<IntakeLogEntry>> = intakeLogDao.getRecentLogs()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val manualShoppingItems: StateFlow<List<ManualShoppingItem>> = shoppingDao.getAllManualItems()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val kits: StateFlow<List<String>> = kitDao.getAllKits()
+        .map { list -> list.map { it.name }.ifEmpty { listOf("Дом") } }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), listOf("Дом"))
+
+    private val _activeKit = MutableStateFlow(prefs.getString("active_kit_name", "Дом") ?: "Дом")
+    val activeKit: StateFlow<String> = _activeKit.asStateFlow()
+
+    private val _themeMode = MutableStateFlow(prefs.getString("theme_mode", "dark") ?: "dark")
+    val themeMode: StateFlow<String> = _themeMode.asStateFlow()
+
+    private val _tier = MutableStateFlow(billingManager.currentTier())
+    val tier: StateFlow<SubscriptionTier> = _tier.asStateFlow()
+
+    private val _aiScansUsed = MutableStateFlow(prefs.getInt("ai_scans_used", 0))
+    val aiScansUsed: StateFlow<Int> = _aiScansUsed.asStateFlow()
+
+    private val _expiryNotificationsEnabled = MutableStateFlow(prefs.getBoolean("expiry_notifications_enabled", true))
+    val expiryNotificationsEnabled: StateFlow<Boolean> = _expiryNotificationsEnabled.asStateFlow()
+
+    private val _intakeAlarmsEnabled = MutableStateFlow(prefs.getBoolean("intake_alarms_enabled", true))
+    val intakeAlarmsEnabled: StateFlow<Boolean> = _intakeAlarmsEnabled.asStateFlow()
+
+    private val _familyCode = MutableStateFlow(cloudSync.savedFamilyCode)
+    val familyCode: StateFlow<String> = _familyCode.asStateFlow()
+
+    private val _isFamilyLinked = MutableStateFlow(cloudSync.isFamilyLinked)
+    val isFamilyLinked: StateFlow<Boolean> = _isFamilyLinked.asStateFlow()
+
+    private val _familySyncBusy = MutableStateFlow(false)
+    val familySyncBusy: StateFlow<Boolean> = _familySyncBusy.asStateFlow()
+
+    private val _familySyncMessage = MutableStateFlow<String?>(null)
+    val familySyncMessage: StateFlow<String?> = _familySyncMessage.asStateFlow()
+
+    private val _compatLoading = MutableStateFlow(false)
+    val compatLoading: StateFlow<Boolean> = _compatLoading.asStateFlow()
+
+    private val _compatReport = MutableStateFlow<CompatibilityReport?>(null)
+    val compatReport: StateFlow<CompatibilityReport?> = _compatReport.asStateFlow()
+
+    private val _compatError = MutableStateFlow<String?>(null)
+    val compatError: StateFlow<String?> = _compatError.asStateFlow()
+
+    private val _analogsByMedicine = MutableStateFlow>>(emptyMap())
+    val analogsByMedicine: StateFlow>> = _analogsByMedicine.asStateFlow()
+
+    private val _analogsLoadingId = MutableStateFlow<Long?>(null)
+    val analogsLoadingId: StateFlow<Long?> = _analogsLoadingId.asStateFlow()
+
+    private val _analogsError = MutableStateFlow<String?>(null)
+    val analogsError: StateFlow<String?> = _analogsError.asStateFlow()
+
+    private val _pdfExporting = MutableStateFlow(false)
+    val pdfExporting: StateFlow<Boolean> = _pdfExporting.asStateFlow()
+
+    private val _snackbarMessage = MutableStateFlow<String?>(null)
+    val snackbarMessage: StateFlow<String?> = _snackbarMessage.asStateFlow()
+
+    val isPro: Boolean
+        get() = billingManager.isProUnlocked(_tier.value)
 
     init {
+        initializeAppData()
+    }
+
+    private fun initializeAppData() {
         viewModelScope.launch {
-            seedDatabaseIfFirstLaunch()
+            val existingKits = kitDao.getAllKitsOnce()
+            if (existingKits.isEmpty()) {
+                val legacyCsv = prefs.getString("user_kits_csv", "Дом") ?: "Дом"
+                val parsed = legacyCsv.split("|").map { it.trim() }.filter { it.isNotEmpty() }
+                val ordered = (listOf("Дом") + parsed).distinct()
+                ordered.forEachIndexed { idx, kitName ->
+                    kitDao.insert(MedicineKit(name = kitName, sortOrder = idx))
+                }
+            }
+
+            if (!prefs.getBoolean("db_seeded_v5", false) && !prefs.getBoolean("db_seeded_v6", false)) {
+                if (medicineDao.getAllMedicinesOnce().isEmpty()) {
+                    medicineDao.insertAll(sampleMedicines())
+                }
+                if (intakeDao.getAllIntakeOnce().isEmpty()) {
+                    intakeDao.insertAll(sampleIntakeItems())
+                }
+                prefs.edit().putBoolean("db_seeded_v6", true).apply()
+            } else if (!prefs.getBoolean("db_seeded_v6", false)) {
+                prefs.edit().putBoolean("db_seeded_v6", true).apply()
+            }
+
             ExpiryCheckWorker.scheduleDaily(appContext)
-            runCatching { cloudSync.ensureAccessToken() }
-        }
+            IntakeAlarmScheduler.rescheduleAll(appContext, intakeDao.getAllIntakeOnce())
 
-        viewModelScope.launch {
-            medicineDao.getAllMedicines().collectLatest { list ->
-                latestMedicines = list
-                _uiState.value = _uiState.value.copy(medicines = list)
-                if (list.isNotEmpty() && _uiState.value.expiryNotificationsEnabled) {
-                    ExpiryNotificationHelper.checkAndNotifyExpiringMedicines(appContext, list)
-                }
-            }
-        }
-
-        viewModelScope.launch {
-            intakeDao.getAllIntake().collectLatest { list ->
-                latestIntakes = list
-                _uiState.value = _uiState.value.copy(intakeItems = list)
-                IntakeAlarmScheduler.rescheduleAll(appContext, list)
-            }
-        }
-
-        viewModelScope.launch {
-            intakeLogDao.getRecentLogs().collectLatest { logs ->
-                latestLogs = logs
-                _uiState.value = _uiState.value.copy(recentLogs = logs)
-            }
-        }
-
-        viewModelScope.launch {
-            shoppingDao.getAllManualItems().collectLatest { items ->
-                _uiState.value = _uiState.value.copy(manualShoppingItems = items)
-            }
-        }
-
-        viewModelScope.launch {
-            kitDao.getAllKits().collectLatest { kitList ->
-                val resolvedKits = if (kitList.isEmpty()) {
-                    listOf(MedicineKit(name = "Дом", sortOrder = 0))
-                } else {
-                    kitList
-                }
-                val currentActive = _uiState.value.activeKit
-                val nextActive = if (resolvedKits.any { it.name.equals(currentActive, ignoreCase = true) }) {
-                    currentActive
-                } else {
-                    resolvedKits.first().name
-                }
-                _uiState.value = _uiState.value.copy(kits = resolvedKits, activeKit = nextActive)
+            if (_expiryNotificationsEnabled.value) {
+                ExpiryNotificationHelper.checkAndNotifyExpiringMedicines(
+                    appContext,
+                    medicineDao.getAllMedicinesOnce()
+                )
             }
         }
     }
 
-    private suspend fun seedDatabaseIfFirstLaunch() {
-        if (!prefs.getBoolean("db_seeded_v6", false)) {
-            if (kitDao.getAllKitsOnce().isEmpty()) {
-                kitDao.insert(MedicineKit(name = "Дом", sortOrder = 0))
-            }
-            if (medicineDao.getAllMedicinesOnce().isEmpty()) {
-                medicineDao.insertAll(sampleMedicines())
-            }
-            if (intakeDao.getAllIntakeOnce().isEmpty()) {
-                intakeDao.insertAll(sampleIntakeItems())
-            }
-            if (!prefs.getBoolean("shopping_seeded_v6", false)) {
-                shoppingDao.insert(ManualShoppingItem(title = "Бинт стерильный"))
-                shoppingDao.insert(ManualShoppingItem(title = "Пластырь бактерицидный"))
-                prefs.edit().putBoolean("shopping_seeded_v6", true).apply()
-            }
-            prefs.edit().putBoolean("db_seeded_v6", true).apply()
-        }
+    fun clearSnackbar() {
+        _snackbarMessage.value = null
     }
 
-    fun clearStatusBanner() {
-        _uiState.value = _uiState.value.copy(statusBannerMessage = null)
+    fun showMessage(text: String) {
+        _snackbarMessage.value = text
     }
 
     fun setThemeMode(mode: String) {
+        _themeMode.value = mode
         prefs.edit().putString("theme_mode", mode).apply()
-        _uiState.value = _uiState.value.copy(themeMode = mode)
     }
 
     fun selectKit(kitName: String) {
-        val clean = kitName.trim().ifBlank { "Дом" }
-        prefs.edit().putString("active_kit_name", clean).apply()
-        _uiState.value = _uiState.value.copy(activeKit = clean)
+        _activeKit.value = kitName
+        prefs.edit().putString("active_kit_name", kitName).apply()
     }
 
-    fun createKit(rawName: String) {
-        val clean = rawName.trim()
+    fun createKit(name: String) {
+        val clean = name.trim()
         if (clean.isEmpty()) return
-        if (!_uiState.value.isPro) {
-            _uiState.value = _uiState.value.copy(statusBannerMessage = "Несколько аптечек доступны в PRO")
-            return
-        }
         viewModelScope.launch {
-            val exists = kitDao.getAllKitsOnce().any { it.name.equals(clean, ignoreCase = true) }
-            if (!exists) {
-                val nextOrder = (kitDao.getAllKitsOnce().maxOfOrNull { it.sortOrder } ?: 0) + 1
-                kitDao.insert(MedicineKit(name = clean, sortOrder = nextOrder))
+            val current = kitDao.getAllKitsOnce()
+            if (current.none { it.name.equals(clean, ignoreCase = true) }) {
+                kitDao.insert(MedicineKit(name = clean, sortOrder = current.size))
+                selectKit(clean)
             }
-            selectKit(clean)
         }
     }
 
     fun deleteKit(kitName: String) {
-        if (kitName == "Дом" || !_uiState.value.isPro) return
+        if (kitName == "Дом") return
         viewModelScope.launch {
             medicineDao.moveKitMedicines(oldKitName = kitName, newKitName = "Дом")
             kitDao.deleteByName(kitName)
-            if (_uiState.value.activeKit.equals(kitName, ignoreCase = true)) {
+            if (_activeKit.value.equals(kitName, ignoreCase = true)) {
                 selectKit("Дом")
             }
+            showMessage("Аптечка «$kitName» удалена, препараты перенесены в «Дом»")
+        }
+    }
+
+    fun consumeAiScan() {
+        if (!isPro) {
+            val next = _aiScansUsed.value + 1
+            _aiScansUsed.value = next
+            prefs.edit().putInt("ai_scans_used", next).apply()
+        }
+    }
+
+    fun toggleExpiryNotifications(enabled: Boolean) {
+        _expiryNotificationsEnabled.value = enabled
+        prefs.edit().putBoolean("expiry_notifications_enabled", enabled).apply()
+        if (enabled) {
+            ExpiryCheckWorker.scheduleDaily(appContext)
+            viewModelScope.launch {
+                ExpiryNotificationHelper.checkAndNotifyExpiringMedicines(
+                    appContext,
+                    medicineDao.getAllMedicinesOnce()
+                )
+            }
+        }
+    }
+
+    fun toggleIntakeAlarms(enabled: Boolean) {
+        _intakeAlarmsEnabled.value = enabled
+        prefs.edit().putBoolean("intake_alarms_enabled", enabled).apply()
+        viewModelScope.launch {
+            IntakeAlarmScheduler.rescheduleAll(appContext, intakeDao.getAllIntakeOnce())
+            showMessage(if (enabled) "Будильники приёма включены" else "Будильники приёма отключены")
         }
     }
 
     fun addMedicine(medicine: Medicine) {
         viewModelScope.launch {
-            val now = System.currentTimeMillis()
-            val prepared = medicine.copy(
+            val stamped = medicine.copy(
                 remoteId = medicine.remoteId.ifBlank { UUID.randomUUID().toString() },
-                updatedAtEpochMs = now
+                updatedAtEpochMs = System.currentTimeMillis()
             )
-            medicineDao.insert(prepared)
-            if (_uiState.value.isFamilyPlus && _uiState.value.isFamilyLinked) {
-                syncFamilyInternal(silent = true)
+            medicineDao.insert(stamped)
+            if (_expiryNotificationsEnabled.value) {
+                ExpiryNotificationHelper.checkAndNotifyExpiringMedicines(
+                    appContext,
+                    medicineDao.getAllMedicinesOnce()
+                )
             }
         }
     }
 
     fun changeMedicineQuantity(id: Long, delta: Double) {
         viewModelScope.launch {
-            medicineDao.changeQuantity(id = id, delta = delta)
+            medicineDao.changeQuantity(id, delta)
         }
     }
 
     fun updateMedicinePhoto(medicine: Medicine, newPath: String) {
         viewModelScope.launch {
-            medicine.photoPath?.takeIf { it != newPath }?.let { old ->
-                runCatching { File(old).delete() }
+            medicine.photoPath?.takeIf { it != newPath }?.let { oldPath ->
+                runCatching { File(oldPath).delete() }
             }
             medicineDao.updatePhoto(medicine.id, newPath)
         }
     }
 
-    fun markMedicineOpened(medicineId: Long, shelfDays: Int) {
+    fun markMedicineOpened(id: Long, shelfDays: Int) {
         viewModelScope.launch {
-            medicineDao.markOpened(
-                id = medicineId,
-                openedEpochDay = LocalDate.now().toEpochDay(),
-                shelfDays = shelfDays
-            )
-            _uiState.value = _uiState.value.copy(
-                statusBannerMessage = "Отмечено вскрытие сегодня (срок: $shelfDays дн.)"
-            )
+            medicineDao.markOpened(id, LocalDate.now().toEpochDay(), shelfDays)
+            showMessage("Срок после вскрытия ($shelfDays дн.) установлен")
         }
     }
 
     fun deleteMedicine(medicine: Medicine) {
         viewModelScope.launch {
-            medicine.photoPath?.let { path ->
-                runCatching { File(path).delete() }
-            }
+            medicine.photoPath?.let { path -> runCatching { File(path).delete() } }
             medicineDao.delete(medicine)
         }
     }
 
-    fun restockMedicine(med: Medicine) {
+    fun restockMedicine(medicine: Medicine) {
         viewModelScope.launch {
-            val newExpiry = if (med.expiryStatus != ExpiryStatus.GOOD) {
+            val newExpiry = if (medicine.expiryStatus != ExpiryStatus.GOOD) {
                 LocalDate.now().plusMonths(12).toEpochDay()
             } else {
-                med.expiryEpochDay
+                medicine.expiryEpochDay
             }
             medicineDao.update(
-                med.copy(
-                    quantity = med.quantity + 10.0,
+                medicine.copy(
+                    quantity = medicine.quantity + 10.0,
                     expiryEpochDay = newExpiry,
+                    openedEpochDay = null,
+                    shelfLifeAfterOpenDays = null,
                     updatedAtEpochMs = System.currentTimeMillis()
                 )
             )
+            showMessage("${medicine.name}: остаток пополнен")
         }
     }
 
-    fun addManualShoppingItem(title: String, note: String = "") {
-        val clean = title.trim()
-        if (clean.isEmpty()) return
+    fun saveCourse(items: List<IntakeItem>) {
         viewModelScope.launch {
-            shoppingDao.insert(ManualShoppingItem(title = clean, note = note.trim(), checked = false))
-        }
-    }
-
-    fun toggleShoppingItemChecked(item: ManualShoppingItem) {
-        viewModelScope.launch {
-            shoppingDao.update(item.copy(checked = !item.checked))
-        }
-    }
-
-    fun deleteShoppingItem(item: ManualShoppingItem) {
-        viewModelScope.launch {
-            shoppingDao.delete(item)
-        }
-    }
-
-    fun clearCheckedShoppingItems() {
-        viewModelScope.launch {
-            shoppingDao.deleteChecked()
-        }
-    }
-
-    fun saveCourse(generatedItems: List<IntakeItem>, missingStock: Double, unit: String, medicineName: String) {
-        viewModelScope.launch {
-            intakeDao.insertAll(generatedItems)
-            if (_uiState.value.isPro && missingStock > 0.0) {
-                val qtyLabel = formatQuantityValue(missingStock)
-                shoppingDao.insert(
-                    ManualShoppingItem(
-                        title = "$medicineName (+$qtyLabel$unit к курсу)",
-                        note = "Авто-добавлено из расчёта курса",
-                        checked = false
-                    )
-                )
-                _uiState.value = _uiState.value.copy(
-                    statusBannerMessage = "Курс запущен, нехватка (+$qtyLabel$unit) добавлена в список покупок"
-                )
-            } else {
-                _uiState.value = _uiState.value.copy(statusBannerMessage = "Курс приёма запущен")
+            val ids = intakeDao.insertAll(items)
+            if (_intakeAlarmsEnabled.value) {
+                items.forEachIndexed { index, item ->
+                    val insertedId = ids.getOrNull(index) ?: item.id
+                    if (insertedId > 0L) {
+                        IntakeAlarmScheduler.scheduleForItem(appContext, item.copy(id = insertedId))
+                    }
+                }
             }
+            showMessage("Курс добавлен, будильники настроены")
         }
     }
 
-    fun addPrescribedCourses(createdItems: List<IntakeItem>) {
+    fun addMissingStockToShopping(medicine: Medicine, missingAmount: Double) {
+        if (missingAmount <= 0.0) return
         viewModelScope.launch {
-            intakeDao.insertAll(createdItems)
-            _uiState.value = _uiState.value.copy(statusBannerMessage = "Назначения добавлены в расписание")
+            val amountLabel = formatQuantityValue(missingAmount)
+            shoppingDao.insert(
+                ManualShoppingItem(
+                    title = medicine.name,
+                    note = "Докупить под курс: не хватает ~$amountLabel${medicine.unit}"
+                )
+            )
+            showMessage("Добавлено в список покупок: ${medicine.name}")
         }
     }
 
@@ -368,7 +343,7 @@ class AptechkaViewModel(application: Application) : AndroidViewModel(application
         val todayEpoch = LocalDate.now().toEpochDay()
         val currentlyTaken = item.isTakenOn(todayEpoch)
         val becomingTaken = !currentlyTaken
-        val doseAmount = parseDoseAmount(item.doseText)
+        val doseStep = parseDoseAmount(item.doseText)
 
         viewModelScope.launch {
             intakeDao.update(
@@ -388,131 +363,135 @@ class AptechkaViewModel(application: Application) : AndroidViewModel(application
                         timestampText = stamp
                     )
                 )
-            } else if (item.id > 0L) {
+            } else {
                 intakeLogDao.deleteForItemOnDay(item.id, todayEpoch)
             }
-            item.medicineId?.let { medId ->
+
+            if (item.medicineId != null) {
                 medicineDao.changeQuantity(
-                    id = medId,
-                    delta = if (becomingTaken) -doseAmount else doseAmount
+                    id = item.medicineId,
+                    delta = if (becomingTaken) -doseStep else doseStep
                 )
             }
         }
     }
 
-    fun deleteIntakeItem(item: IntakeItem) {
+    fun deleteIntake(item: IntakeItem) {
         viewModelScope.launch {
             IntakeAlarmScheduler.cancelForItem(appContext, item.id)
             intakeDao.delete(item)
         }
     }
 
-    fun consumeAiScan() {
-        if (_uiState.value.isPro) return
-        val nextUsed = _uiState.value.aiScansUsed + 1
-        prefs.edit().putInt("ai_scans_used", nextUsed).apply()
-        _uiState.value = _uiState.value.copy(aiScansUsed = nextUsed)
-    }
-
-    fun setExpiryNotificationsEnabled(enabled: Boolean) {
-        prefs.edit().putBoolean("expiry_notifications_enabled", enabled).apply()
-        _uiState.value = _uiState.value.copy(expiryNotificationsEnabled = enabled)
-        if (enabled && latestMedicines.isNotEmpty()) {
-            ExpiryNotificationHelper.checkAndNotifyExpiringMedicines(appContext, latestMedicines)
-        }
-    }
-
-    fun setIntakeAlarmsEnabled(enabled: Boolean) {
-        prefs.edit().putBoolean("intake_alarms_enabled", enabled).apply()
-        _uiState.value = _uiState.value.copy(intakeAlarmsEnabled = enabled)
-        IntakeAlarmScheduler.rescheduleAll(appContext, latestIntakes)
-    }
-
-    fun exportPdfReport() {
+    fun addManualShoppingItem(title: String, note: String = "") {
+        val clean = title.trim()
+        if (clean.isEmpty()) return
         viewModelScope.launch {
-            val res = PdfReportExporter.generateAndShareReport(appContext, latestIntakes, latestLogs)
-            res.onFailure { err ->
-                _uiState.value = _uiState.value.copy(
-                    statusBannerMessage = err.localizedMessage ?: "Не удалось сформировать PDF-отчёт"
-                )
-            }
+            shoppingDao.insert(ManualShoppingItem(title = clean, note = note.trim()))
         }
     }
 
-    fun debugSetTier(tier: SubscriptionTier) {
-        if (!BuildConfig.DEBUG) return
-        billing.debugSetTier(tier)
-        _uiState.value = _uiState.value.copy(subscriptionTier = tier)
+    fun toggleManualShoppingItem(item: ManualShoppingItem) {
+        viewModelScope.launch {
+            shoppingDao.update(item.copy(checked = !item.checked))
+        }
+    }
+
+    fun deleteManualShoppingItem(item: ManualShoppingItem) {
+        viewModelScope.launch {
+            shoppingDao.delete(item)
+        }
+    }
+
+    fun checkCompatibility(courses: List<Triple<String, String, Int>>) {
+        viewModelScope.launch {
+            _compatLoading.value = true
+            _compatError.value = null
+            val token = cloudSync.ensureAccessToken()
+            when (val res = GigaChatVisionService.checkCompatibility(courses, accessToken = token)) {
+                is CompatibilityResult.Success -> _compatReport.value = res.report
+                is CompatibilityResult.Error -> _compatError.value = res.message
+            }
+            _compatLoading.value = false
+        }
+    }
+
+    fun findAnalogs(medicine: Medicine) {
+        viewModelScope.launch {
+            _analogsLoadingId.value = medicine.id
+            _analogsError.value = null
+            val token = cloudSync.ensureAccessToken()
+            when (val res = GigaChatVisionService.findAnalogs(medicine.name, medicine.activeSubstance, accessToken = token)) {
+                is AnalogsResult.Success -> {
+                    _analogsByMedicine.value = _analogsByMedicine.value + (medicine.id to res.data.analogs)
+                }
+                is AnalogsResult.Error -> {
+                    _analogsError.value = res.message
+                }
+            }
+            _analogsLoadingId.value = null
+        }
+    }
+
+    fun exportPdfReport(activityContext: Context) {
+        viewModelScope.launch {
+            _pdfExporting.value = true
+            val result = PdfReportExporter.generateAndShareReport(
+                context = activityContext,
+                allIntakes = intakeDao.getAllIntakeOnce(),
+                logs = intakeLogDao.getRecentLogsOnce()
+            )
+            result.onFailure { err ->
+                showMessage("Ошибка экспорта PDF: ${err.localizedMessage ?: "неизвестная ошибка"}")
+            }
+            _pdfExporting.value = false
+        }
     }
 
     fun createFamilyGroup() {
-        if (!_uiState.value.isFamilyPlus) {
-            _uiState.value = _uiState.value.copy(
-                familyStatusMessage = "Семейное облако доступно в тарифе Семейный Plus"
-            )
-            return
-        }
         viewModelScope.launch {
-            _uiState.value = _uiState.value.copy(isSyncingFamily = true, familyStatusMessage = null)
+            _familySyncBusy.value = true
             val res = cloudSync.createFamilyGroup()
-            _uiState.value = _uiState.value.copy(
-                isSyncingFamily = false,
-                familyCode = res.inviteCode ?: cloudSync.savedFamilyCode,
-                isFamilyLinked = cloudSync.isFamilyLinked,
-                familyStatusMessage = res.message
-            )
-            if (res.success) {
-                syncFamilyInternal(silent = true)
-            }
+            _familyCode.value = cloudSync.savedFamilyCode
+            _isFamilyLinked.value = cloudSync.isFamilyLinked
+            _familySyncMessage.value = res.message
+            _familySyncBusy.value = false
         }
     }
 
     fun joinFamilyGroup(inviteCode: String) {
-        if (!_uiState.value.isFamilyPlus) {
-            _uiState.value = _uiState.value.copy(
-                familyStatusMessage = "Семейное облако доступно в тарифе Семейный Plus"
-            )
-            return
-        }
         viewModelScope.launch {
-            _uiState.value = _uiState.value.copy(isSyncingFamily = true, familyStatusMessage = null)
+            _familySyncBusy.value = true
             val res = cloudSync.joinFamilyGroup(inviteCode)
-            _uiState.value = _uiState.value.copy(
-                isSyncingFamily = false,
-                familyCode = res.inviteCode ?: cloudSync.savedFamilyCode,
-                isFamilyLinked = cloudSync.isFamilyLinked,
-                familyStatusMessage = res.message
-            )
+            _familyCode.value = cloudSync.savedFamilyCode
+            _isFamilyLinked.value = cloudSync.isFamilyLinked
+            _familySyncMessage.value = res.message
             if (res.success) {
-                syncFamilyInternal(silent = true)
+                val syncRes = cloudSync.syncMedicines(medicineDao)
+                _familySyncMessage.value = syncRes.message
             }
+            _familySyncBusy.value = false
+        }
+    }
+
+    fun syncFamilyNow() {
+        viewModelScope.launch {
+            _familySyncBusy.value = true
+            val res = cloudSync.syncMedicines(medicineDao)
+            _familySyncMessage.value = res.message
+            _familySyncBusy.value = false
         }
     }
 
     fun leaveFamilyGroup() {
         cloudSync.leaveFamilyGroup()
-        _uiState.value = _uiState.value.copy(
-            familyCode = "",
-            isFamilyLinked = false,
-            familyStatusMessage = "Вы вышли из семейной группы"
-        )
+        _familyCode.value = ""
+        _isFamilyLinked.value = false
+        _familySyncMessage.value = "Вы вышли из семейной группы"
     }
 
-    fun syncFamilyNow() {
-        viewModelScope.launch {
-            syncFamilyInternal(silent = false)
-        }
-    }
-
-    private suspend fun syncFamilyInternal(silent: Boolean) {
-        if (!_uiState.value.isFamilyPlus || !_uiState.value.isFamilyLinked) return
-        if (!silent) {
-            _uiState.value = _uiState.value.copy(isSyncingFamily = true)
-        }
-        val res: FamilySyncResult = cloudSync.syncMedicines(medicineDao)
-        _uiState.value = _uiState.value.copy(
-            isSyncingFamily = false,
-            familyStatusMessage = if (silent && !res.success) _uiState.value.familyStatusMessage else res.message
-        )
+    fun debugSetTier(newTier: SubscriptionTier) {
+        billingManager.debugSetTier(newTier)
+        _tier.value = billingManager.currentTier()
     }
 }
