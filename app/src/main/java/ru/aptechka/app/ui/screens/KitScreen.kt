@@ -16,6 +16,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -40,15 +41,15 @@ fun KitScreen(
     onAddKitClick: () -> Unit,
     medicines: List<Medicine>,
     shoppingCount: Int,
-    isPro: Boolean,
     isDarkTheme: Boolean,
     onOpenShoppingList: () -> Unit,
     onOpenScanner: () -> Unit,
     onDecrement: (Long) -> Unit,
-    onOpenDetails: (Medicine) -> Unit
+    onOpenDetails: (Medicine) -> Unit,
+    onFindInPharmacy: (String) -> Unit
 ) {
-    var searchQuery by remember { mutableStateOf("") }
-    var selectedFilter by remember { mutableStateOf("Все") }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
+    var selectedFilter by rememberSaveable { mutableStateOf("Все") }
     val filters = listOf(
         "Все",
         "Заканчиваются",
@@ -218,7 +219,7 @@ fun KitScreen(
                                     modifier = Modifier.size(15.dp)
                                 )
                                 Text(
-                                    text = if (isPro) "Аптечка" else "Аптечка (PRO)",
+                                    text = "Аптечка",
                                     style = MaterialTheme.typography.labelMedium,
                                     fontWeight = FontWeight.SemiBold,
                                     color = MaterialTheme.colorScheme.onSurface
@@ -232,11 +233,12 @@ fun KitScreen(
 
         item {
             val prepWord = pluralizeRu(medicines.size, "препарат", "препарата", "препаратов")
+            val lowThresholdInt = AppConfig.LOW_STOCK_THRESHOLD.toInt()
             val heroSubtitle = when {
                 lowStockCount > 0 && attentionCount > 0 ->
                     "Заканчивается: $lowStockCount • Истекает срок: $attentionCount • Нажми для проверки"
                 lowStockCount > 0 ->
-                    "Заканчивается препаратов: $lowStockCount (≤ ${AppConfig.LOW_STOCK_THRESHOLD.toInt()} ед.) • Нажми для проверки"
+                    "Заканчивается препаратов: $lowStockCount (≤ $lowThresholdInt ед.) • Нажми, чтобы посмотреть"
                 attentionCount > 0 ->
                     "Истекает или просрочено: $attentionCount • Нажми, чтобы проверить"
                 else ->
@@ -384,7 +386,8 @@ fun KitScreen(
                     medicine = med,
                     isDarkTheme = isDarkTheme,
                     onDecrement = { onDecrement(med.id) },
-                    onClick = { onOpenDetails(med) }
+                    onClick = { onOpenDetails(med) },
+                    onFindInPharmacy = { onFindInPharmacy(med.name) }
                 )
             }
         }
@@ -396,9 +399,11 @@ fun MedicineCard(
     medicine: Medicine,
     isDarkTheme: Boolean,
     onDecrement: () -> Unit,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    onFindInPharmacy: () -> Unit
 ) {
     val isLowStock = medicine.quantity <= AppConfig.LOW_STOCK_THRESHOLD
+    val needsBuy = isLowStock || medicine.expiryStatus != ExpiryStatus.GOOD
     val expiryColor = when (medicine.expiryStatus) {
         ExpiryStatus.GOOD -> MaterialTheme.colorScheme.onSurfaceVariant
         ExpiryStatus.EXPIRING_SOON -> if (isDarkTheme) WarningDark else WarningLight
@@ -426,122 +431,155 @@ fun MedicineCard(
         color = MaterialTheme.colorScheme.surface,
         border = if (!isDarkTheme) BorderStroke(1.dp, MaterialTheme.colorScheme.outline) else null
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(14.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(54.dp)
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(MaterialTheme.colorScheme.surfaceVariant),
-                contentAlignment = Alignment.Center
+        Column(modifier = Modifier.padding(14.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                if (medicine.hasPhotoPath) {
-                    AsyncImage(
-                        model = File(medicine.photoPath!!),
-                        contentDescription = medicine.name,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                } else {
-                    Icon(
-                        imageVector = Icons.Rounded.Medication,
-                        contentDescription = null,
-                        tint = if (isDarkTheme) AmberPrimary else ObsidianInk,
-                        modifier = Modifier.size(25.dp)
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.width(12.dp))
-
-            Column(modifier = Modifier.weight(1f)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = medicine.name,
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = "${medicine.formattedQuantity} ${medicine.unit}",
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.Bold,
-                        color = when {
-                            isLowStock -> if (isDarkTheme) ErrorDark else ErrorLight
-                            isDarkTheme -> AmberPrimary
-                            else -> ObsidianInk
-                        }
-                    )
-                }
-
-                Spacer(modifier = Modifier.height(3.dp))
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = medicine.formattedExpiry,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = expiryColor,
-                        fontWeight = FontWeight.Medium
-                    )
-                    Text(
-                        text = medicine.dosageNote.ifBlank { medicine.activeSubstance },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier
-                            .padding(start = 8.dp)
-                            .widthIn(max = 150.dp)
-                    )
-                }
-
-                Spacer(modifier = Modifier.height(8.dp))
-
-                LinearProgressIndicator(
-                    progress = { animatedStock },
+                Box(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .height(3.dp)
-                        .clip(CircleShape),
-                    color = barColor,
-                    trackColor = MaterialTheme.colorScheme.surfaceVariant
-                )
+                        .size(54.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (medicine.hasPhotoPath) {
+                        AsyncImage(
+                            model = File(medicine.photoPath!!),
+                            contentDescription = medicine.name,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Rounded.Medication,
+                            contentDescription = null,
+                            tint = if (isDarkTheme) AmberPrimary else ObsidianInk,
+                            modifier = Modifier.size(25.dp)
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.width(12.dp))
+
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = medicine.name,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "${medicine.formattedQuantity} ${medicine.unit}",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = when {
+                                isLowStock -> if (isDarkTheme) ErrorDark else ErrorLight
+                                isDarkTheme -> AmberPrimary
+                                else -> ObsidianInk
+                            }
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(3.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = medicine.formattedExpiry,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = expiryColor,
+                            fontWeight = FontWeight.Medium
+                        )
+                        Text(
+                            text = medicine.dosageNote.ifBlank { medicine.activeSubstance },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .padding(start = 8.dp)
+                                .widthIn(max = 150.dp)
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    LinearProgressIndicator(
+                        progress = { animatedStock },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(3.dp)
+                            .clip(CircleShape),
+                        color = barColor,
+                        trackColor = MaterialTheme.colorScheme.surfaceVariant
+                    )
+                }
+
+                Spacer(modifier = Modifier.width(10.dp))
+
+                Surface(
+                    onClick = { if (medicine.quantity > 0.0) onDecrement() },
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    modifier = Modifier.size(34.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Text(
+                            text = "−1",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = if (medicine.quantity > 0.0) {
+                                MaterialTheme.colorScheme.onSurface
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
+                            }
+                        )
+                    }
+                }
             }
 
-            Spacer(modifier = Modifier.width(10.dp))
-
-            Surface(
-                onClick = { if (medicine.quantity > 0.0) onDecrement() },
-                shape = RoundedCornerShape(10.dp),
-                color = MaterialTheme.colorScheme.surfaceVariant,
-                modifier = Modifier.size(34.dp)
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Text(
-                        text = "−1",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = if (medicine.quantity > 0.0) {
-                            MaterialTheme.colorScheme.onSurface
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
+            if (needsBuy) {
+                Spacer(modifier = Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End
+                ) {
+                    Surface(
+                        onClick = onFindInPharmacy,
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Icon(
+                                Icons.Rounded.LocalPharmacy,
+                                contentDescription = null,
+                                tint = if (isDarkTheme) AmberPrimary else ObsidianInk,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Text(
+                                text = "Сравнить цены в аптеках",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (isDarkTheme) AmberPrimary else ObsidianInk
+                            )
                         }
-                    )
+                    }
                 }
             }
         }
