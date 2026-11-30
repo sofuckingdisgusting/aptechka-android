@@ -1,0 +1,419 @@
+package ru.aptechka.app.ui.sheets
+
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.launch
+import ru.aptechka.app.config.AppConfig
+import ru.aptechka.app.model.Medicine
+import ru.aptechka.app.scanner.BarcodeLookupService
+import ru.aptechka.app.scanner.CameraScannerSection
+import ru.aptechka.app.scanner.GigaChatResult
+import ru.aptechka.app.scanner.GigaChatVisionService
+import ru.aptechka.app.ui.theme.AmberPrimary
+import ru.aptechka.app.ui.theme.AmberTextLightMode
+import ru.aptechka.app.ui.theme.ObsidianInk
+import java.io.File
+import java.time.LocalDate
+import java.time.YearMonth
+import java.time.format.DateTimeFormatter
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun AddMedicineSheet(
+    targetKitName: String,
+    existingMedicines: List<Medicine>,
+    deviceId: String,
+    isUnlimitedAi: Boolean,
+    isDarkTheme: Boolean,
+    freeScansLeft: Int,
+    getAccessToken: suspend () -> String?,
+    onAiScanConsumed: () -> Unit,
+    onOpenProTab: () -> Unit,
+    onSave: (Medicine) -> Unit
+) {
+    val scope = rememberCoroutineScope()
+
+    var name by remember { mutableStateOf("") }
+    var activeSubstance by remember { mutableStateOf("") }
+    var nameManuallyEdited by remember { mutableStateOf(false) }
+    var nameResolvedFromDb by remember { mutableStateOf(false) }
+    var dosageNote by remember { mutableStateOf("") }
+    var quantityText by remember { mutableStateOf("10") }
+    var unit by remember { mutableStateOf("таб.") }
+    var expiryDate by remember { mutableStateOf(LocalDate.now().plusMonths(12)) }
+    var expiryDetected by remember { mutableStateOf(false) }
+    var photoPath by remember { mutableStateOf<String?>(null) }
+    var wasSaved by remember { mutableStateOf(false) }
+    var barcode by remember { mutableStateOf("") }
+    var hasScannedData by remember { mutableStateOf(false) }
+
+    var isAiAnalyzing by remember { mutableStateOf(false) }
+    var aiStatusMessage by remember { mutableStateOf<String?>(null) }
+
+    val availableUnits = listOf("таб.", "капс.", "шт.", "мл", "пак.")
+    val availableTags = listOf("Боль", "Температура", "Простуда", "ЖКТ", "Аллергия")
+    var selectedTags by remember { mutableStateOf(setOf<String>()) }
+
+    val canUseAi = isUnlimitedAi || freeScansLeft > 0
+
+    DisposableEffect(Unit) {
+        onDispose {
+            if (!wasSaved) {
+                photoPath?.let { path -> runCatching { File(path).delete() } }
+            }
+        }
+    }
+
+    fun runAiRecognition(path: String, skipCache: Boolean = false) {
+        if (!canUseAi) {
+            aiStatusMessage = "Бесплатные ИИ-сканы закончились. Введи данные вручную или открой Семейный Plus"
+            return
+        }
+        scope.launch {
+            isAiAnalyzing = true
+            aiStatusMessage = "ИИ изучает упаковку..."
+            val token = getAccessToken()
+            when (
+                val res = GigaChatVisionService.analyzeMedicinePhoto(
+                    photoPath = path,
+                    barcode = barcode,
+                    deviceId = deviceId,
+                    skipCache = skipCache,
+                    accessToken = token
+                )
+            ) {
+                is GigaChatResult.Success -> {
+                    val data = res.data
+                    if (!data.fromCache) {
+                        onAiScanConsumed()
+                    }
+                    name = data.name
+                    nameResolvedFromDb = true
+                    if (data.activeSubstance.isNotBlank()) activeSubstance = data.activeSubstance
+                    if (data.dosageNote.isNotBlank()) dosageNote = data.dosageNote
+                    if (data.expiryYear != null && data.expiryMonth != null) {
+                        runCatching {
+                            YearMonth.of(data.expiryYear, data.expiryMonth).atEndOfMonth()
+                        }.getOrNull()?.let {
+                            expiryDate = it
+                            expiryDetected = true
+                        }
+                    }
+                    if (data.quantity != null) quantityText = data.quantity.toString()
+                    if (data.unit.isNotBlank()) unit = data.unit
+                    if (data.tags.isNotEmpty()) selectedTags = data.tags.toSet()
+
+                    aiStatusMessage = if (data.fromCache) {
+                        "Найдено в общей базе ✓ (попытка не списана)"
+                    } else {
+                        "Упаковка распознана ✓"
+                    }
+                }
+                is GigaChatResult.Error -> {
+                    aiStatusMessage = res.message
+                }
+            }
+            isAiAnalyzing = false
+        }
+    }
+
+    LaunchedEffect(barcode) {
+        if (barcode.isBlank() || isAiAnalyzing || nameResolvedFromDb) return@LaunchedEffect
+
+        val knownLocal = existingMedicines.firstOrNull { it.barcode == barcode }
+        if (knownLocal != null) {
+            if (!nameManuallyEdited) {
+                name = knownLocal.name
+                nameResolvedFromDb = true
+            }
+            if (activeSubstance.isBlank()) activeSubstance = knownLocal.activeSubstance
+            if (dosageNote.isBlank()) dosageNote = knownLocal.dosageNote
+            if (selectedTags.isEmpty()) selectedTags = knownLocal.tags.toSet()
+            aiStatusMessage = "Найдено в вашей аптечке ✓"
+            return@LaunchedEffect
+        }
+
+        val token = getAccessToken()
+        val remote = BarcodeLookupService.lookupByBarcode(barcode, token)
+        if (remote != null && !nameManuallyEdited && !nameResolvedFromDb && !isAiAnalyzing) {
+            name = remote.title
+            nameResolvedFromDb = true
+            if (remote.activeSubstance.isNotBlank()) activeSubstance = remote.activeSubstance
+            if (remote.dosageNote.isNotBlank()) dosageNote = remote.dosageNote
+            if (remote.quantity != null) quantityText = remote.quantity.toString()
+            if (remote.unit.isNotBlank()) unit = remote.unit
+            if (remote.tags.isNotEmpty()) selectedTags = remote.tags.toSet()
+            if (remote.fromCloudCache) {
+                aiStatusMessage = "Найдено по штрихкоду в базе ГРЛС ✓ (ИИ не потрачен)"
+            }
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .imePadding()
+            .padding(horizontal = 20.dp, vertical = 8.dp)
+            .padding(bottom = 28.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Text(
+            text = "Добавление в аптечку «$targetKitName»",
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.Bold
+        )
+
+        CameraScannerSection(
+            hasScannedData = hasScannedData || nameResolvedFromDb,
+            photoSaved = photoPath != null,
+            onScanResult = { result ->
+                hasScannedData = true
+                if (result.barcode != null && barcode.isBlank()) {
+                    barcode = result.barcode
+                }
+                if (result.detectedExpiryDate != null && !expiryDetected) {
+                    expiryDate = result.detectedExpiryDate
+                    expiryDetected = true
+                }
+            },
+            onPhotoCaptured = { savedPath ->
+                photoPath?.takeIf { it != savedPath }?.let { old ->
+                    runCatching { File(old).delete() }
+                }
+                photoPath = savedPath
+                runAiRecognition(savedPath)
+            }
+        )
+
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(14.dp))
+                .clickable(enabled = !canUseAi, onClick = onOpenProTab),
+            shape = RoundedCornerShape(14.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (isAiAnalyzing) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(18.dp),
+                        strokeWidth = 2.dp,
+                        color = AmberPrimary
+                    )
+                } else {
+                    Icon(
+                        Icons.Rounded.AutoAwesome,
+                        contentDescription = null,
+                        tint = if (isDarkTheme) AmberPrimary else AmberTextLightMode,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+                Spacer(modifier = Modifier.width(10.dp))
+                Text(
+                    text = aiStatusMessage ?: if (isUnlimitedAi) {
+                        "Сфоткай пачку — ИИ заполнит карточку (безлимит Plus)"
+                    } else if (freeScansLeft > 0) {
+                        "Сфоткай пачку для автозаполнения (осталось $freeScansLeft из ${AppConfig.FREE_AI_SCANS_LIMIT})"
+                    } else {
+                        "Бесплатные ИИ-сканы исчерпаны • Открыть тарифы →"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.weight(1f)
+                )
+                if (!isAiAnalyzing && photoPath != null && canUseAi) {
+                    IconButton(
+                        onClick = { photoPath?.let { runAiRecognition(it, skipCache = true) } },
+                        modifier = Modifier.size(28.dp)
+                    ) {
+                        Icon(Icons.Rounded.Refresh, contentDescription = "Перераспознать", modifier = Modifier.size(18.dp))
+                    }
+                }
+            }
+        }
+
+        OutlinedTextField(
+            value = name,
+            onValueChange = {
+                name = it
+                nameManuallyEdited = it.isNotBlank()
+            },
+            modifier = Modifier.fillMaxWidth(),
+            label = { Text("Название лекарства") },
+            trailingIcon = {
+                if (name.isNotBlank()) {
+                    IconButton(onClick = {
+                        name = ""
+                        nameManuallyEdited = false
+                        nameResolvedFromDb = false
+                    }) {
+                        Icon(Icons.Rounded.Close, contentDescription = "Очистить")
+                    }
+                }
+            },
+            singleLine = true,
+            shape = RoundedCornerShape(14.dp)
+        )
+
+        OutlinedTextField(
+            value = dosageNote,
+            onValueChange = { dosageNote = it },
+            modifier = Modifier.fillMaxWidth(),
+            label = { Text("Как принимать") },
+            placeholder = { Text("Например: По 1 таб. 2 раза в день после еды") },
+            shape = RoundedCornerShape(14.dp)
+        )
+
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(availableUnits) { itemUnit ->
+                val active = unit == itemUnit
+                Surface(
+                    onClick = { unit = itemUnit },
+                    shape = RoundedCornerShape(10.dp),
+                    color = if (active) AmberPrimary else MaterialTheme.colorScheme.surfaceVariant
+                ) {
+                    Text(
+                        text = itemUnit,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                        color = if (active) ObsidianInk else MaterialTheme.colorScheme.onSurface
+                    )
+                }
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.Top
+        ) {
+            OutlinedTextField(
+                value = quantityText,
+                onValueChange = { input ->
+                    val filtered = input.filter { ch -> ch.isDigit() || ch == '.' || ch == ',' }
+                    if (filtered.count { it == '.' || it == ',' } <= 1) {
+                        quantityText = filtered
+                    }
+                },
+                modifier = Modifier.weight(0.85f),
+                label = { Text("Остаток ($unit)") },
+                singleLine = true,
+                shape = RoundedCornerShape(14.dp)
+            )
+            Column(modifier = Modifier.weight(1.15f)) {
+                OutlinedTextField(
+                    value = expiryDate.format(DateTimeFormatter.ofPattern("MM.yyyy")),
+                    onValueChange = {},
+                    readOnly = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("Годен до") },
+                    leadingIcon = {
+                        IconButton(onClick = {
+                            expiryDate = expiryDate.minusMonths(1)
+                            expiryDetected = true
+                        }) {
+                            Icon(Icons.Rounded.Remove, contentDescription = "Минус 1 месяц")
+                        }
+                    },
+                    trailingIcon = {
+                        IconButton(onClick = {
+                            expiryDate = expiryDate.plusMonths(1)
+                            expiryDetected = true
+                        }) {
+                            Icon(Icons.Rounded.Add, contentDescription = "Плюс 1 месяц")
+                        }
+                    },
+                    shape = RoundedCornerShape(14.dp)
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = if (expiryDetected) "✓ Срок подтверждён" else "Проверь дату на торце пачки",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (expiryDetected) {
+                        if (isDarkTheme) AmberPrimary else AmberTextLightMode
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    modifier = Modifier.padding(start = 6.dp)
+                )
+            }
+        }
+
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            availableTags.forEach { tag ->
+                val active = tag in selectedTags
+                Surface(
+                    onClick = {
+                        selectedTags = if (active) selectedTags - tag else selectedTags + tag
+                    },
+                    shape = RoundedCornerShape(10.dp),
+                    color = if (active) AmberPrimary else MaterialTheme.colorScheme.surfaceVariant
+                ) {
+                    Text(
+                        text = tag,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                        color = if (active) ObsidianInk else MaterialTheme.colorScheme.onSurface
+                    )
+                }
+            }
+        }
+
+        Button(
+            onClick = {
+                if (name.isNotBlank()) {
+                    wasSaved = true
+                    val parsedQty = quantityText.replace(',', '.').toDoubleOrNull()?.coerceAtLeast(0.0) ?: 1.0
+                    onSave(
+                        Medicine(
+                            name = name.trim(),
+                            activeSubstance = activeSubstance.trim(),
+                            dosageNote = dosageNote.trim(),
+                            quantity = parsedQty,
+                            unit = unit,
+                            expiryEpochDay = expiryDate.toEpochDay(),
+                            tagsCsv = selectedTags.joinToString(", "),
+                            photoPath = photoPath,
+                            barcode = barcode,
+                            kitName = targetKitName
+                        )
+                    )
+                }
+            },
+            enabled = name.isNotBlank() && !isAiAnalyzing,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(52.dp),
+            shape = RoundedCornerShape(14.dp),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = AmberPrimary,
+                contentColor = ObsidianInk
+            )
+        ) {
+            Text("Сохранить в «$targetKitName»", fontWeight = FontWeight.Bold)
+        }
+    }
+}
