@@ -8,16 +8,24 @@ import java.net.URL
 
 data class BarcodeProductInfo(
     val title: String,
-    val brand: String = ""
+    val brand: String = "",
+    val activeSubstance: String = "",
+    val dosageNote: String = "",
+    val quantity: Int? = null,
+    val unit: String = "",
+    val tags: List<String> = emptyList(),
+    val fromCloudCache: Boolean = false
 )
 
 object BarcodeLookupService {
 
-    suspend fun lookupByBarcode(rawBarcode: String): BarcodeProductInfo? = withContext(Dispatchers.IO) {
+    suspend fun lookupByBarcode(
+        rawBarcode: String,
+        accessToken: String? = null
+    ): BarcodeProductInfo? = withContext(Dispatchers.IO) {
         val digits = rawBarcode.filter { it.isDigit() }
         if (digits.length < 8) return@withContext null
 
-        // В Честном ЗНАКе GTIN состоит из 14 цифр с ведущим нулём; отбрасываем его для получения EAN-13
         val candidates = buildList {
             if (digits.length == 14 && digits.startsWith("0")) {
                 add(digits.substring(1))
@@ -25,6 +33,22 @@ object BarcodeLookupService {
             add(digits)
         }.distinct()
 
+        // 1. Приоритет: собственный кэш Supabase (ГРЛС + ранее распознанные пачки)
+        for (code in candidates) {
+            GigaChatVisionService.lookupBarcodeInCloudCache(code, accessToken)?.let { cached ->
+                return@withContext BarcodeProductInfo(
+                    title = cached.name,
+                    activeSubstance = cached.activeSubstance,
+                    dosageNote = cached.dosageNote,
+                    quantity = cached.quantity,
+                    unit = cached.unit,
+                    tags = cached.tags,
+                    fromCloudCache = true
+                )
+            }
+        }
+
+        // 2. Fallback: открытые каталоги штрихкодов
         for (code in candidates) {
             queryOpenProductsFacts("https://world.openproductsfacts.org/api/v2/product/$code.json")?.let {
                 return@withContext it
