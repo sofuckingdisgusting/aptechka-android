@@ -33,6 +33,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -45,7 +46,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import ru.aptechka.app.monetization.PharmacyAffiliateHelper
 import ru.aptechka.app.scanner.captureMedicinePhoto
-import ru.aptechka.app.ui.theme.*
+import ru.aptechka.app.ui.theme.AmberPrimary
+import ru.aptechka.app.ui.theme.AmberTextLightMode
+import ru.aptechka.app.ui.theme.ObsidianInk
 import java.io.File
 import java.util.Locale
 
@@ -312,77 +315,44 @@ fun KeyValueRow(
 }
 
 @Composable
-fun PharmacySearchDialog(
-    medicineQuery: String,
-    isDarkTheme: Boolean,
-    onDismiss: () -> Unit
+fun ThemeOptionPill(
+    label: String,
+    icon: ImageVector,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
-    val context = LocalContext.current
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = MaterialTheme.colorScheme.surface,
-        shape = RoundedCornerShape(24.dp),
-        title = {
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text("Найти в аптеках", fontWeight = FontWeight.Bold)
-                Text(
-                    text = medicineQuery,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (isDarkTheme) AmberPrimary else AmberTextLightMode,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-        },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                PharmacyAffiliateHelper.partners.forEach { partner ->
-                    Surface(
-                        onClick = {
-                            PharmacyAffiliateHelper.openPharmacySearch(context, partner, medicineQuery)
-                            onDismiss()
-                        },
-                        shape = RoundedCornerShape(14.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Storefront,
-                                contentDescription = null,
-                                tint = if (isDarkTheme) AmberPrimary else ObsidianInk,
-                                modifier = Modifier.size(20.dp)
-                            )
-                            Spacer(modifier = Modifier.width(10.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(partner.title, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodyMedium)
-                                Text(
-                                    partner.badge,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            Icon(
-                                imageVector = Icons.Rounded.OpenInNew,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(16.dp)
-                            )
-                        }
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Закрыть", color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        }
+    val bg by animateColorAsState(
+        targetValue = if (selected) AmberPrimary else MaterialTheme.colorScheme.surfaceVariant,
+        animationSpec = tween(220),
+        label = "themePillBg"
     )
+    Surface(
+        onClick = onClick,
+        modifier = modifier,
+        shape = RoundedCornerShape(12.dp),
+        color = bg
+    ) {
+        Row(
+            modifier = Modifier.padding(vertical = 11.dp, horizontal = 8.dp),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = if (selected) ObsidianInk else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(16.dp)
+            )
+            Spacer(modifier = Modifier.width(5.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                color = if (selected) ObsidianInk else MaterialTheme.colorScheme.onSurface
+            )
+        }
+    }
 }
 
 @Composable
@@ -415,7 +385,7 @@ fun CreateKitDialog(
             if (!isPro) {
                 Text(
                     "В бесплатной версии доступна одна аптечка «Дом». " +
-                        "Открой PRO, чтобы создавать отдельные аптечки для дачи, машины и путешествий."
+                        "Активируй PRO, чтобы создавать отдельные аптечки для дачи, машины и путешествий."
                 )
             } else {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -512,6 +482,77 @@ fun CreateKitDialog(
                     fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+            }
+        }
+    )
+}
+
+@Composable
+fun PharmacyPickerDialog(
+    medicineQuery: String,
+    isDarkTheme: Boolean,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(24.dp),
+        title = {
+            Column {
+                Text("Найти в аптеках", fontWeight = FontWeight.Bold)
+                Text(
+                    text = medicineQuery,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (isDarkTheme) AmberPrimary else AmberTextLightMode,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                PharmacyAffiliateHelper.partners.forEach { partner ->
+                    Surface(
+                        onClick = {
+                            PharmacyAffiliateHelper.openPharmacySearch(context, partner, medicineQuery)
+                            onDismiss()
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = partner.title,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = partner.badge,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Icon(
+                                Icons.Rounded.OpenInNew,
+                                contentDescription = null,
+                                tint = if (isDarkTheme) AmberPrimary else ObsidianInk,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Закрыть", color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
     )
