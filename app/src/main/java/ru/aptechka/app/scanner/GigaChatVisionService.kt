@@ -15,6 +15,14 @@ import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 
+data class GrlsSuggestion(
+    val name: String,
+    val activeSubstance: String,
+    val dosageForm: String,
+    val unit: String,
+    val isRx: Boolean
+)
+
 data class AiMedicineData(
     val name: String,
     val activeSubstance: String = "",
@@ -84,6 +92,44 @@ private data class HttpResponsePayload(
 )
 
 object GigaChatVisionService {
+
+    suspend fun searchGrls(
+        query: String,
+        accessToken: String? = null
+    ): List<GrlsSuggestion> = withContext(Dispatchers.IO) {
+        if (!AppConfig.isSupabaseConfigured) return@withContext emptyList()
+        val clean = query.trim()
+        if (clean.length < 2) return@withContext emptyList()
+
+        runCatching {
+            val payload = JSONObject().apply {
+                put("mode", "grls_search")
+                put("query", clean)
+            }.toString()
+            val resp = postJson(payload, timeoutMs = 8_000, accessToken = accessToken)
+            if (resp.code !in 200..299 || resp.body.isBlank()) return@runCatching emptyList()
+            val root = extractJsonObject(resp.body) ?: return@runCatching emptyList()
+            val arr = root.optJSONArray("items") ?: return@runCatching emptyList()
+
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val itemName = obj.optString("name").trim()
+                    if (itemName.isNotBlank()) {
+                        add(
+                            GrlsSuggestion(
+                                name = itemName,
+                                activeSubstance = obj.optString("activeSubstance").trim(),
+                                dosageForm = obj.optString("dosageForm").trim(),
+                                unit = obj.optString("unit", "шт.").trim().ifBlank { "шт." },
+                                isRx = obj.optBoolean("isRx", false)
+                            )
+                        )
+                    }
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
 
     suspend fun lookupBarcodeInCloudCache(
         barcode: String,
