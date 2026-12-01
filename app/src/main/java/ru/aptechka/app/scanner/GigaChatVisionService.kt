@@ -14,6 +14,7 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.URLEncoder
 
 data class GrlsSuggestion(
     val name: String,
@@ -21,6 +22,11 @@ data class GrlsSuggestion(
     val dosageForm: String,
     val unit: String,
     val isRx: Boolean
+)
+
+data class GrlsSearchOutcome(
+    val items: List<GrlsSuggestion> = emptyList(),
+    val errorHint: String? = null
 )
 
 data class AiMedicineData(
@@ -96,39 +102,106 @@ object GigaChatVisionService {
     suspend fun searchGrls(
         query: String,
         accessToken: String? = null
-    ): List<GrlsSuggestion> = withContext(Dispatchers.IO) {
-        if (!AppConfig.isSupabaseConfigured) return@withContext emptyList()
+    ): GrlsSearchOutcome = withContext(Dispatchers.IO) {
+        if (!AppConfig.isSupabaseConfigured) {
+            return@withContext GrlsSearchOutcome(errorHint = "Не задан SUPABASE_URL в сборке")
+        }
         val clean = query.trim()
-        if (clean.length < 2) return@withContext emptyList()
+        if (clean.length < 2) return@withContext GrlsSearchOutcome()
 
-        runCatching {
+        // 1. Пробуем поиск через Edge Function
+        val edgeAttempt = runCatching {
             val payload = JSONObject().apply {
                 put("mode", "grls_search")
                 put("query", clean)
             }.toString()
             val resp = postJson(payload, timeoutMs = 8_000, accessToken = accessToken)
-            if (resp.code !in 200..299 || resp.body.isBlank()) return@runCatching emptyList()
-            val root = extractJsonObject(resp.body) ?: return@runCatching emptyList()
-            val arr = root.optJSONArray("items") ?: return@runCatching emptyList()
-
-            buildList {
-                for (i in 0 until arr.length()) {
-                    val obj = arr.optJSONObject(i) ?: continue
-                    val itemName = obj.optString("name").trim()
-                    if (itemName.isNotBlank()) {
-                        add(
-                            GrlsSuggestion(
-                                name = itemName,
-                                activeSubstance = obj.optString("activeSubstance").trim(),
-                                dosageForm = obj.optString("dosageForm").trim(),
-                                unit = obj.optString("unit", "шт.").trim().ifBlank { "шт." },
-                                isRx = obj.optBoolean("isRx", false)
-                            )
-                        )
-                    }
+            if (resp.code in 200..299 && resp.body.isNotBlank()) {
+                val root = extractJsonObject(resp.body)
+                val arr = root?.optJSONArray("items")
+                if (arr != null) {
+                    return@runCatching GrlsSearchOutcome(items = parseGrlsArray(arr))
                 }
             }
-        }.getOrDefault(emptyList())
+            null
+        }.getOrNull()
+
+        if (edgeAttempt != null) {
+            return@withContext edgeAttempt
+        }
+
+        // 2. Прямой резервный запрос к таблице grls_reference через PostgREST
+        runCatching {
+            val tokens = clean.replace(Regex("[,()*%\\\\]"), " ")
+                .trim()
+                .split(Regex("\\s+"))
+                .filter { it.length >= 2 }
+                .take(3)
+            if (tokens.isEmpty()) return@runCatching GrlsSearchOutcome()
+
+            val andParts = tokens.joinToString(",") { tok ->
+                val enc = URLEncoder.encode(tok, "UTF-8")
+                "or(name.ilike.*$enc*,active_substance.ilike.*$enc*,dosage_form.ilike.*$enc*)"
+            }
+            val restUrl = "${AppConfig.supabaseUrl.trimEnd('/')}/rest/v1/grls_reference" +
+                "?select=name,active_substance,dosage_form,unit,is_rx" +
+                "&and=($andParts)" +
+                "&limit=10"
+
+            val conn = (URL(restUrl).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 8_000
+                readTimeout = 8_000
+                setRequestProperty("Accept", "application/json")
+                if (AppConfig.supabaseAnonKey.isNotBlank()) {
+                    setRequestProperty("apikey", AppConfig.supabaseAnonKey)
+                }
+                val bearer = accessToken?.takeIf { it.isNotBlank() } ?: AppConfig.supabaseAnonKey
+                if (bearer.isNotBlank()) {
+                    setRequestProperty("Authorization", "Bearer $bearer")
+                }
+            }
+            try {
+                val code = conn.responseCode
+                val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+                val body = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+                if (code in 200..299 && body.trim().startsWith("[")) {
+                    val arr = JSONArray(body)
+                    GrlsSearchOutcome(items = parseGrlsArray(arr))
+                } else {
+                    GrlsSearchOutcome(errorHint = "Справочник ГРЛС недоступен (HTTP $code)")
+                }
+            } finally {
+                conn.disconnect()
+            }
+        }.getOrElse { err ->
+            GrlsSearchOutcome(errorHint = "Нет связи со справочником ГРЛС: ${err.localizedMessage ?: "ошибка сети"}")
+        }
+    }
+
+    private fun parseGrlsArray(arr: JSONArray): List<GrlsSuggestion> = buildList {
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
+            val itemName = obj.optString("name").trim()
+            if (itemName.isNotBlank()) {
+                val subst = obj.optString("activeSubstance").ifBlank {
+                    obj.optString("active_substance")
+                }.trim()
+                val form = obj.optString("dosageForm").ifBlank {
+                    obj.optString("dosage_form")
+                }.trim()
+                val rx = if (obj.has("isRx")) obj.optBoolean("isRx", false) else obj.optBoolean("is_rx", false)
+                add(
+                    GrlsSuggestion(
+                        name = itemName,
+                        activeSubstance = subst,
+                        dosageForm = form,
+                        unit = obj.optString("unit", "шт.").trim().ifBlank { "шт." },
+                        isRx = rx
+                    )
+                )
+            }
+        }
     }
 
     suspend fun lookupBarcodeInCloudCache(
@@ -154,7 +227,7 @@ object GigaChatVisionService {
     }
 
     suspend fun checkCompatibility(
-        courses: List<Triple<String, String, Int>>,
+        courses: List< Triple< String, String, Int > >,
         accessToken: String? = null
     ): CompatibilityResult = withContext(Dispatchers.IO) {
         if (!AppConfig.isSupabaseConfigured) {
@@ -354,7 +427,7 @@ object GigaChatVisionService {
                 if (skipCache) put("skipCache", true)
             }.toString()
 
-            val resp = postJson(requestPayload, timeoutMs = 35_000, accessToken = accessToken)
+            val resp = postJson(requestPayload, timeoutMs = 40_000, accessToken = accessToken)
             if (resp.body.isBlank()) {
                 return@withContext GigaChatResult.Error("Пустой ответ от сервера (HTTP ${resp.code})")
             }
@@ -381,8 +454,9 @@ object GigaChatVisionService {
             if (AppConfig.supabaseAnonKey.isNotBlank()) {
                 setRequestProperty("apikey", AppConfig.supabaseAnonKey)
             }
-            if (!accessToken.isNullOrBlank()) {
-                setRequestProperty("Authorization", "Bearer $accessToken")
+            val bearer = accessToken?.takeIf { it.isNotBlank() } ?: AppConfig.supabaseAnonKey
+            if (bearer.isNotBlank()) {
+                setRequestProperty("Authorization", "Bearer $bearer")
             }
         }
         return try {
@@ -411,6 +485,10 @@ object GigaChatVisionService {
             val errorMsg = json.optString("error")
             if (errorMsg.isNotBlank()) {
                 return@runCatching GigaChatResult.Error(errorMsg)
+            }
+            val gatewayMsg = json.optString("message")
+            if (gatewayMsg.isNotBlank() && json.optString("name").isBlank()) {
+                return@runCatching GigaChatResult.Error("Ошибка шлюза Supabase: $gatewayMsg")
             }
 
             val name = json.optString("name").trim()
@@ -455,7 +533,7 @@ object GigaChatVisionService {
         val file = File(photoPath)
         if (!file.exists()) return null
 
-        val maxSide = 1024
+        val maxSide = 1440
 
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeFile(photoPath, bounds)
@@ -468,7 +546,7 @@ object GigaChatVisionService {
 
         val decodeOptions = BitmapFactory.Options().apply {
             this.inSampleSize = inSampleSize
-            inPreferredConfig = Bitmap.Config.RGB_565
+            inPreferredConfig = Bitmap.Config.ARGB_8888
         }
         val sampled = BitmapFactory.decodeFile(photoPath, decodeOptions) ?: return null
         val rotated = rotateByExif(sampled, photoPath)
@@ -491,7 +569,7 @@ object GigaChatVisionService {
 
         return try {
             ByteArrayOutputStream().use { stream ->
-                scaled.compress(Bitmap.CompressFormat.JPEG, 82, stream)
+                scaled.compress(Bitmap.CompressFormat.JPEG, 88, stream)
                 stream.toByteArray()
             }
         } finally {
