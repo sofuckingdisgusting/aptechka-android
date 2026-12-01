@@ -1,12 +1,17 @@
 package ru.aptechka.app.ui.sheets
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
@@ -15,12 +20,14 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import ru.aptechka.app.config.AppConfig
 import ru.aptechka.app.model.Medicine
 import ru.aptechka.app.scanner.BarcodeLookupService
 import ru.aptechka.app.scanner.CameraScannerSection
@@ -35,7 +42,7 @@ import java.time.LocalDate
 import java.time.YearMonth
 import java.time.format.DateTimeFormatter
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 fun AddMedicineSheet(
     targetKitName: String,
@@ -50,6 +57,9 @@ fun AddMedicineSheet(
     onSave: (Medicine) -> Unit
 ) {
     val scope = rememberCoroutineScope()
+    val focusManager = LocalFocusManager.current
+    val nameSectionRequester = remember { BringIntoViewRequester() }
+    val dosageSectionRequester = remember { BringIntoViewRequester() }
 
     var name by remember { mutableStateOf("") }
     var activeSubstance by remember { mutableStateOf("") }
@@ -57,6 +67,8 @@ fun AddMedicineSheet(
     var nameResolvedFromDb by remember { mutableStateOf(false) }
     var suppressGrlsDropdown by remember { mutableStateOf(false) }
     var grlsSuggestions by remember { mutableStateOf<List<GrlsSuggestion>>(emptyList()) }
+    var grlsSearchHint by remember { mutableStateOf<String?>(null) }
+    var isSearchingGrls by remember { mutableStateOf(false) }
 
     var dosageNote by remember { mutableStateOf("") }
     var quantityText by remember { mutableStateOf("10") }
@@ -89,11 +101,21 @@ fun AddMedicineSheet(
         val query = name.trim()
         if (suppressGrlsDropdown || query.length < 2) {
             grlsSuggestions = emptyList()
+            grlsSearchHint = null
+            isSearchingGrls = false
             return@LaunchedEffect
         }
-        delay(320L)
+        delay(280L)
+        isSearchingGrls = true
         val token = getAccessToken()
-        grlsSuggestions = GigaChatVisionService.searchGrls(query, token)
+        val outcome = GigaChatVisionService.searchGrls(query, token)
+        isSearchingGrls = false
+        grlsSuggestions = outcome.items
+        grlsSearchHint = outcome.errorHint
+        if (outcome.items.isNotEmpty()) {
+            delay(80L)
+            runCatching { nameSectionRequester.bringIntoView() }
+        }
     }
 
     fun runAiRecognition(path: String, skipCache: Boolean = false) {
@@ -121,6 +143,7 @@ fun AddMedicineSheet(
                     }
                     suppressGrlsDropdown = true
                     grlsSuggestions = emptyList()
+                    grlsSearchHint = null
                     name = data.name
                     nameResolvedFromDb = true
                     if (data.activeSubstance.isNotBlank()) activeSubstance = data.activeSubstance
@@ -190,10 +213,11 @@ fun AddMedicineSheet(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .verticalScroll(rememberScrollState())
+            .navigationBarsPadding()
             .imePadding()
+            .verticalScroll(rememberScrollState())
             .padding(horizontal = 20.dp, vertical = 8.dp)
-            .padding(bottom = 28.dp),
+            .padding(bottom = 32.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Text(
@@ -274,7 +298,12 @@ fun AddMedicineSheet(
             }
         }
 
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .bringIntoViewRequester(nameSectionRequester),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
             OutlinedTextField(
                 value = name,
                 onValueChange = {
@@ -282,16 +311,34 @@ fun AddMedicineSheet(
                     nameManuallyEdited = it.isNotBlank()
                     suppressGrlsDropdown = false
                 },
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .onFocusChanged { state ->
+                        if (state.isFocused) {
+                            scope.launch {
+                                delay(220L)
+                                runCatching { nameSectionRequester.bringIntoView() }
+                            }
+                        }
+                    },
                 label = { Text("Название лекарства (поиск по ГРЛС)") },
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
                 trailingIcon = {
-                    if (name.isNotBlank()) {
+                    if (isSearchingGrls) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = AmberPrimary
+                        )
+                    } else if (name.isNotBlank()) {
                         IconButton(onClick = {
                             name = ""
                             nameManuallyEdited = false
                             nameResolvedFromDb = false
                             suppressGrlsDropdown = false
                             grlsSuggestions = emptyList()
+                            grlsSearchHint = null
                         }) {
                             Icon(Icons.Rounded.Close, contentDescription = "Очистить")
                         }
@@ -301,11 +348,20 @@ fun AddMedicineSheet(
                 shape = RoundedCornerShape(14.dp)
             )
 
+            grlsSearchHint?.let { hint ->
+                Text(
+                    text = hint,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.padding(horizontal = 4.dp)
+                )
+            }
+
             if (grlsSuggestions.isNotEmpty()) {
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.85f),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.9f),
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f))
                 ) {
                     Column(modifier = Modifier.padding(vertical = 4.dp)) {
@@ -314,8 +370,10 @@ fun AddMedicineSheet(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clickable {
+                                        focusManager.clearFocus()
                                         suppressGrlsDropdown = true
                                         grlsSuggestions = emptyList()
+                                        grlsSearchHint = null
                                         name = item.name
                                         nameResolvedFromDb = true
                                         if (item.activeSubstance.isNotBlank()) {
@@ -384,9 +442,21 @@ fun AddMedicineSheet(
         OutlinedTextField(
             value = dosageNote,
             onValueChange = { dosageNote = it },
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .bringIntoViewRequester(dosageSectionRequester)
+                .onFocusChanged { state ->
+                    if (state.isFocused) {
+                        scope.launch {
+                            delay(220L)
+                            runCatching { dosageSectionRequester.bringIntoView() }
+                        }
+                    }
+                },
             label = { Text("Как принимать") },
             placeholder = { Text("Например: По 1 таб. 2 раза в день после еды") },
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+            keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
             shape = RoundedCornerShape(14.dp)
         )
 
@@ -424,6 +494,8 @@ fun AddMedicineSheet(
                 },
                 modifier = Modifier.weight(0.85f),
                 label = { Text("Остаток ($unit)") },
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
                 singleLine = true,
                 shape = RoundedCornerShape(14.dp)
             )
