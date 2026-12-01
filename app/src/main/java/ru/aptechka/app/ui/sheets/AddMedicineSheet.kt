@@ -1,5 +1,6 @@
 package ru.aptechka.app.ui.sheets
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
@@ -15,7 +16,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import ru.aptechka.app.config.AppConfig
 import ru.aptechka.app.model.Medicine
@@ -23,6 +26,7 @@ import ru.aptechka.app.scanner.BarcodeLookupService
 import ru.aptechka.app.scanner.CameraScannerSection
 import ru.aptechka.app.scanner.GigaChatResult
 import ru.aptechka.app.scanner.GigaChatVisionService
+import ru.aptechka.app.scanner.GrlsSuggestion
 import ru.aptechka.app.ui.theme.AmberPrimary
 import ru.aptechka.app.ui.theme.AmberTextLightMode
 import ru.aptechka.app.ui.theme.ObsidianInk
@@ -51,6 +55,9 @@ fun AddMedicineSheet(
     var activeSubstance by remember { mutableStateOf("") }
     var nameManuallyEdited by remember { mutableStateOf(false) }
     var nameResolvedFromDb by remember { mutableStateOf(false) }
+    var suppressGrlsDropdown by remember { mutableStateOf(false) }
+    var grlsSuggestions by remember { mutableStateOf<List<GrlsSuggestion>>(emptyList()) }
+
     var dosageNote by remember { mutableStateOf("") }
     var quantityText by remember { mutableStateOf("10") }
     var unit by remember { mutableStateOf("таб.") }
@@ -78,6 +85,17 @@ fun AddMedicineSheet(
         }
     }
 
+    LaunchedEffect(name, suppressGrlsDropdown) {
+        val query = name.trim()
+        if (suppressGrlsDropdown || query.length < 2) {
+            grlsSuggestions = emptyList()
+            return@LaunchedEffect
+        }
+        delay(320L)
+        val token = getAccessToken()
+        grlsSuggestions = GigaChatVisionService.searchGrls(query, token)
+    }
+
     fun runAiRecognition(path: String, skipCache: Boolean = false) {
         if (!canUseAi) {
             aiStatusMessage = "Бесплатные ИИ-сканы закончились. Введи данные вручную или открой Семейный Plus"
@@ -101,6 +119,8 @@ fun AddMedicineSheet(
                     if (!data.fromCache) {
                         onAiScanConsumed()
                     }
+                    suppressGrlsDropdown = true
+                    grlsSuggestions = emptyList()
                     name = data.name
                     nameResolvedFromDb = true
                     if (data.activeSubstance.isNotBlank()) activeSubstance = data.activeSubstance
@@ -137,6 +157,8 @@ fun AddMedicineSheet(
         val knownLocal = existingMedicines.firstOrNull { it.barcode == barcode }
         if (knownLocal != null) {
             if (!nameManuallyEdited) {
+                suppressGrlsDropdown = true
+                grlsSuggestions = emptyList()
                 name = knownLocal.name
                 nameResolvedFromDb = true
             }
@@ -150,6 +172,8 @@ fun AddMedicineSheet(
         val token = getAccessToken()
         val remote = BarcodeLookupService.lookupByBarcode(barcode, token)
         if (remote != null && !nameManuallyEdited && !nameResolvedFromDb && !isAiAnalyzing) {
+            suppressGrlsDropdown = true
+            grlsSuggestions = emptyList()
             name = remote.title
             nameResolvedFromDb = true
             if (remote.activeSubstance.isNotBlank()) activeSubstance = remote.activeSubstance
@@ -158,7 +182,7 @@ fun AddMedicineSheet(
             if (remote.unit.isNotBlank()) unit = remote.unit
             if (remote.tags.isNotEmpty()) selectedTags = remote.tags.toSet()
             if (remote.fromCloudCache) {
-                aiStatusMessage = "Найдено по штрихкоду в базе ГРЛС ✓ (ИИ не потрачен)"
+                aiStatusMessage = "Найдено по штрихкоду в кэше ✓ (ИИ не потрачен)"
             }
         }
     }
@@ -229,11 +253,11 @@ fun AddMedicineSheet(
                 Spacer(modifier = Modifier.width(10.dp))
                 Text(
                     text = aiStatusMessage ?: if (isUnlimitedAi) {
-                        "Сфоткай пачку — ИИ заполнит карточку (безлимит Plus)"
+                        "Сфоткай пачку или начни вводить название из ГРЛС"
                     } else if (freeScansLeft > 0) {
-                        "Сфоткай пачку для автозаполнения (осталось $freeScansLeft из ${AppConfig.FREE_AI_SCANS_LIMIT})"
+                        "Сфоткай пачку (осталось $freeScansLeft ИИ-сканов) или выбери из реестра ГРЛС"
                     } else {
-                        "Бесплатные ИИ-сканы исчерпаны • Открыть тарифы →"
+                        "Бесплатные ИИ-сканы исчерпаны • Вводи из реестра ГРЛС или открой Plus →"
                     },
                     style = MaterialTheme.typography.bodySmall,
                     fontWeight = FontWeight.Medium,
@@ -250,28 +274,112 @@ fun AddMedicineSheet(
             }
         }
 
-        OutlinedTextField(
-            value = name,
-            onValueChange = {
-                name = it
-                nameManuallyEdited = it.isNotBlank()
-            },
-            modifier = Modifier.fillMaxWidth(),
-            label = { Text("Название лекарства") },
-            trailingIcon = {
-                if (name.isNotBlank()) {
-                    IconButton(onClick = {
-                        name = ""
-                        nameManuallyEdited = false
-                        nameResolvedFromDb = false
-                    }) {
-                        Icon(Icons.Rounded.Close, contentDescription = "Очистить")
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            OutlinedTextField(
+                value = name,
+                onValueChange = {
+                    name = it
+                    nameManuallyEdited = it.isNotBlank()
+                    suppressGrlsDropdown = false
+                },
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text("Название лекарства (поиск по ГРЛС)") },
+                trailingIcon = {
+                    if (name.isNotBlank()) {
+                        IconButton(onClick = {
+                            name = ""
+                            nameManuallyEdited = false
+                            nameResolvedFromDb = false
+                            suppressGrlsDropdown = false
+                            grlsSuggestions = emptyList()
+                        }) {
+                            Icon(Icons.Rounded.Close, contentDescription = "Очистить")
+                        }
+                    }
+                },
+                singleLine = true,
+                shape = RoundedCornerShape(14.dp)
+            )
+
+            if (grlsSuggestions.isNotEmpty()) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.85f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f))
+                ) {
+                    Column(modifier = Modifier.padding(vertical = 4.dp)) {
+                        grlsSuggestions.forEachIndexed { idx, item ->
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        suppressGrlsDropdown = true
+                                        grlsSuggestions = emptyList()
+                                        name = item.name
+                                        nameResolvedFromDb = true
+                                        if (item.activeSubstance.isNotBlank()) {
+                                            activeSubstance = item.activeSubstance
+                                        }
+                                        if (item.unit.isNotBlank()) {
+                                            unit = item.unit
+                                        }
+                                        if (dosageNote.isBlank() && item.dosageForm.isNotBlank()) {
+                                            dosageNote = item.dosageForm
+                                        }
+                                        aiStatusMessage = if (item.isRx) {
+                                            "Из реестра ГРЛС ✓ (по рецепту врача)"
+                                        } else {
+                                            "Из реестра ГРЛС ✓"
+                                        }
+                                    }
+                                    .padding(horizontal = 14.dp, vertical = 9.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = item.name,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = if (item.isRx) "Рецепт" else "ГРЛС",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (isDarkTheme) AmberPrimary else AmberTextLightMode,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                                val subParts = listOf(item.activeSubstance, item.dosageForm)
+                                    .filter { it.isNotBlank() }
+                                    .joinToString(" • ")
+                                if (subParts.isNotBlank()) {
+                                    Text(
+                                        text = subParts,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                            if (idx < grlsSuggestions.lastIndex) {
+                                HorizontalDivider(
+                                    thickness = 0.5.dp,
+                                    color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
+                                )
+                            }
+                        }
                     }
                 }
-            },
-            singleLine = true,
-            shape = RoundedCornerShape(14.dp)
-        )
+            }
+        }
 
         OutlinedTextField(
             value = dosageNote,
